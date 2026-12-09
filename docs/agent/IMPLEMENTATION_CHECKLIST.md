@@ -47,22 +47,82 @@
 
 | Date | Task ID | Status | Agent/chat | Changed files | Verification | Blocker / next task |
 |---|---|---|---|---|---|---|
+| 2026-12-09 | O-001 | DONE | Codex (current chat) | `docs/agent/IMPLEMENTATION_CHECKLIST.md` | `git diff --check`; сверка checklist с `docs/design_draft.md` §§2.4, 2.5, 19, Decision log `docs/input-audit.md` и финальной синхронизацией `docs/source-specs/00-subprojects-index.md` | Blocker: none. Next: O-002 |
 
 ## Источник истины
 
 Нормативная документация находится в `docs/`; файлы workspace, сборки и
 деплоя остаются в корне монорепозитория.
 
-1. Последние решения пользователя.
-2. docs/design_draft.md.
-3. docs/source-specs/videoconference_mvp_spec.md.
-4. docs/source-specs/01-shared-contracts.md.
-5. Спецификация соответствующего подпроекта.
-6. docs/input-audit.md как история аудита и журнал обнаруженных проблем.
+Иерархия при расхождении источников:
 
-Историческая формулировка docs/input-audit.md про join=10/10m не является текущим
-контрактом. Текущий join limit: 3 попытки за 60 секунд по ключу
-roomId + source IP + inviteCredential hash.
+1. Явные решения автора в текущем design draft.
+2. `docs/design_draft.md` после подтверждения соответствующего раздела.
+3. `docs/source-specs/videoconference_mvp_spec.md`, раздел 29, для уже разрешённых конфликтов.
+4. `docs/source-specs/01-shared-contracts.md`, раздел `Canonical contract v1`, для общих domain и wire contracts.
+5. Resolved implementation contract конкретного подпроекта.
+6. Ранние обзорные разделы исходных файлов — только если они не расходятся с источниками выше.
+
+`docs/input-audit.md` — исторический аудит и журнал обнаруженных проблем. Его
+historical findings не являются текущими implementation rules. В текущий
+контракт попадают только решения из его Decision log, которые уже отражены в
+подтверждённых источниках выше.
+
+### Resolved decisions, зафиксированные для реализации
+
+- Transport: HTTP используется только для create, public coarse room status,
+  join, reconnect, health и ready. После HTTP bootstrap все room mutations
+  проходят через один последовательный WSS command loop.
+- Bootstrap: первым WSS application message является `room:join` или
+  `room:reconnect`; до успеха обычные команды получают `BOOTSTRAP_REQUIRED`,
+  повторный bootstrap — `ALREADY_BOOTSTRAPPED`.
+- Reservation: `create`, `join` и `reconnect` создают provisional reservation
+  TTL 30 секунд; первый успешный WSS bootstrap завершает reservation.
+- Reconnect: server-side acceptance window — 60 секунд; cryptographic
+  reconnect token TTL 30 минут не расширяет её, а client retry deadline 90
+  секунд не меняет server-side boundary.
+- Room lifecycle: `grace_expired` — только participant-level состояние. Valid
+  room close reasons: `host_end`, `last_participant_left`, `max_duration`,
+  `shutdown`, `provider_failure`.
+- Media: после успешного bootstrap backend отправляет отдельное WSS-событие
+  `media:bootstrap` с `iceServers`, `appId` и publish/receive SFU session data;
+  App Secret и TURN API token остаются backend-only.
+- Render: `render.yaml` в repository root — source of truth для Static Site и
+  Web Service; отдельные service roots не используются, secrets хранятся
+  только в Render Environment.
+- Terminal routing: terminal states остаются внутри `/room/:roomId`; отдельный
+  `/ended` route не создаётся.
+- Join rate limit: текущий контракт — 3 попытки за 60 секунд по ключу
+  `roomId + source IP + inviteCredential hash`.
+
+### Historical audit findings, не являющиеся контрактом
+
+- Формулировка `join=10/10m per room+participant` из исторического раздела
+  противоречий `docs/input-audit.md` — устаревший audit finding. Она не должна
+  использоваться для реализации и superseded текущим join rate limit выше.
+- Остальные ранние противоречия, неполные формулировки и generic examples из
+  `docs/input-audit.md` остаются материалом аудита, пока не закреплены как
+  resolved decisions в нормативных источниках.
+
+### Запрещённые изменения без отдельного архитектурного решения
+
+- Не добавлять HTTP mutation endpoints после bootstrap и не обходить единый
+  последовательный WSS command loop.
+- Не менять обязательный первый WSS command, bootstrap gate или ошибки
+  `BOOTSTRAP_REQUIRED`/`ALREADY_BOOTSTRAPPED`.
+- Не менять окна 30s reservation, 60s server reconnect и 90s client retry
+  deadline, а также не трактовать 30-minute token TTL как server grace.
+- Не превращать `grace_expired` в room-level close reason и не добавлять
+  причины закрытия комнаты вне зафиксированного списка.
+- Не передавать media provider secrets в browser и не заменять отдельное
+  WSS-событие `media:bootstrap` HTTP-ответом.
+- Не менять repository root/`render.yaml` contract и не вводить отдельные
+  Render service roots.
+- Не создавать отдельный `/ended` route или tombstone для завершённых комнат.
+- Не выбирать молча новый provider, transport, room lifecycle или другую
+  implementation choice. Release checkpoint или vendor uncertainty не дают
+  права на такую замену; при расхождении нужно остановить соответствующую
+  фазу и зарегистрировать отдельное архитектурное изменение.
 
 ## Правила пакетного менеджера
 
@@ -89,6 +149,8 @@ roomId + source IP + inviteCredential hash.
 - До bootstrap обычные команды получают BOOTSTRAP_REQUIRED.
 - Повторный bootstrap получает ALREADY_BOOTSTRAPPED.
 - Provisional reservation действует 30 секунд.
+- `create`, `join` и `reconnect` создают provisional reservation; первый
+  успешный WSS bootstrap завершает её.
 - Reconnect принимается сервером только 60 секунд.
 - Client retry deadline 90 секунд не расширяет server grace period.
 - grace_expired не является room-level close reason.
@@ -97,8 +159,11 @@ roomId + source IP + inviteCredential hash.
 - После cleanup room удаляется без tombstone, старый и неизвестный roomId
   получают ROOM_NOT_FOUND.
 - media:bootstrap отправляется отдельным WSS-событием после успешного bootstrap.
+- `media:bootstrap` содержит `iceServers`, `appId` и publish/receive SFU
+  session data; App Secret и TURN API token остаются backend-only.
 - App ID не является секретом; App Secret и TURN API token не попадают в browser.
 - render.yaml в корне — source of truth для обоих Render-сервисов.
+- Render Static Site и Web Service используют repository root.
 - Terminal states находятся внутри /room/:roomId; отдельный /ended route не создаётся.
 - Entity IDs — UUIDv4; credentials — отдельные 32-байтовые random base64url values.
 
@@ -106,9 +171,10 @@ roomId + source IP + inviteCredential hash.
 
 ### OTHER / SHARED / QA
 
-- [ ] O-001 — зафиксировать source of truth и запрещённые изменения.
+- [x] O-001 — зафиксировать source of truth и запрещённые изменения.
   Зависимости: нет.
-  Критерий: текущие решения отделены от исторических audit findings.
+  Критерий: текущие решения отделены от исторических audit findings; старый
+  `join=10/10m` явно помечен устаревшим finding; invariants и запреты перечислены.
 - [ ] O-002 — создать tracking/handoff-процесс.
   Зависимости: O-001.
   Критерий: для каждой задачи есть status, owner, files, checks, blockers и next Task ID.
