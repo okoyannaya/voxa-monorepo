@@ -1,0 +1,30 @@
+# Dependencies and package-manager state
+node_modules/
+.pnpm-store/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Build output and caches
+dist/
+build/
+coverage/
+.cache/
+*.tsbuildinfo
+
+# Test output and traces
+playwright-report/
+test-results/
+traces/
+trace/
+*.trace
+*.har
+
+# Logs and local OS/editor files
+*.log
+.DS_Store
+.idea/
+.vscode/

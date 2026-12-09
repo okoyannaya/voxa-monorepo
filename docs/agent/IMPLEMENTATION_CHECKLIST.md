@@ -283,7 +283,7 @@ historical findings не являются текущими implementation rules.
 
 ### DevOps tasks
 
-- [ ] OPS-001 — создать root workspace, scripts и package boundaries.
+- [x] OPS-001 — создать root workspace, scripts и package boundaries.
   Зависимости: O-001.
   Критерий: root install/typecheck/lint/build commands определены, в root
   package.json зафиксирован `packageManager: pnpm@12.28.0`, существует только

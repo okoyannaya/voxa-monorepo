@@ -57,7 +57,7 @@
 | FE-005 | TODO | — | BE-011, BE-009, FE-003 | — | — | — | — |
 | FE-006 | TODO | — | BE-012, BE-013, FE-005 | — | — | — | — |
 | FE-007 | TODO | — | BE-014, BE-015, FE-003, FE-004 | — | — | — | — |
-| OPS-001 | TODO | — | O-001 | — | — | — | — |
+| OPS-001 | DONE | Codex (current chat) | O-001, O-002 | `package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `tsconfig.base.json`, `README.md`, `.gitignore`, `.env.example`, `docs/agent/TASK_TRACKING.md`, `docs/agent/TASK_EXECUTION_LOG.md`, `docs/agent/IMPLEMENTATION_CHECKLIST.md` | `pnpm --version`; `pnpm install --frozen-lockfile --ignore-scripts`; manifest/filter/script/lockfile/env checks | Node 20.20.0 locally; required Node is >=22.12.0 | O-003 |
 | OPS-002 | TODO | — | OPS-001, BE-001 | — | — | — | — |
 | OPS-003 | TODO | — | BE-001, BE-006, FE-001 | — | — | — | — |
 | OPS-004 | TODO | — | BE-007, BE-009, OPS-002 | — | — | — | — |
@@ -68,21 +68,25 @@
 
 ### Last completed task
 
-- Task ID: `O-002`
+- Task ID: `OPS-001`
 - Status: `DONE`
 - Owner: `Codex (current chat)`
-- Dependencies: `O-001` — выполнена
-- Changed files: `docs/agent/TASK_TRACKING.md`,
+- Dependencies: `O-001`, `O-002` — выполнены
+- Changed files: `package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`,
+  `tsconfig.base.json`, `README.md`, `.gitignore`, `.env.example`,
+  `docs/agent/TASK_TRACKING.md`, `docs/agent/TASK_EXECUTION_LOG.md`,
   `docs/agent/IMPLEMENTATION_CHECKLIST.md`
-- Verification: `git diff --check`; проверены уникальность всех 34 Task ID,
-  единый status registry, обязательные поля и handoff.
-- Blockers: none
+- Verification: `pnpm --version` = `12.28.0`; `pnpm install --frozen-lockfile
+  --ignore-scripts` прошёл; проверены filters, scripts, env redaction и
+  отсутствие альтернативных lock-файлов.
+- Blockers: Node `20.20.0` локально ниже зафиксированного требования `>=22.12.0`;
+  install не заблокирован, но полноценная toolchain-проверка требует Node 22.12+.
 
 ### Next task
 
 - Task ID: `O-003`
 - Status: `TODO`
-- Dependencies: `O-001`, `O-002` — выполнены
+- Dependencies: `O-001`, `O-002`, `OPS-001` — выполнены
 - Scope: shared contracts package и wire schemas согласно checklist и
   подтверждённым design-документам.
 - Перед началом: назначить owner, перевести `O-003` в `IN_PROGRESS`, записать

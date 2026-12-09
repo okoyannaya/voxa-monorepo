@@ -1,6 +1,6 @@
 +O-001 — Source of truth и запрещённые изменения  
-O-002 — Tracking и handoff  
-OPS-001 — Root workspace и scripts  
++O-002 — Tracking и handoff  
++OPS-001 — Root workspace и scripts  
 O-003 — Shared contracts package  
 BE-001 — API package, runtime и config  
 OPS-002 — Render и environment schema  
