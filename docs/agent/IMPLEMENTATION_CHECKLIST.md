@@ -4,6 +4,12 @@
 Он фиксирует порядок работ, зависимости и критерии готовности. Детали реализации
 определяются design-документами, а не этим checklist.
 
+Текущий статус задач и handoff ведутся в
+`docs/agent/TASK_TRACKING.md`. Checkbox здесь — синхронизируемая отметка
+выполнения и не второй реестр текущих статусов. Журнал выполнения ведётся
+исключительно в `docs/agent/TASK_EXECUTION_LOG.md`; записи о переходах статусов
+не добавляются в этот checklist или в tracking file.
+
 ## Как пользоваться
 
 Статусы:
@@ -20,34 +26,30 @@
 
 ## Протокол отметки выполнения
 
-Агент обязан обновлять этот файл в рамках той же задачи.
+Агент обязан в рамках той же задачи обновлять `docs/agent/TASK_TRACKING.md` и
+`docs/agent/TASK_EXECUTION_LOG.md`.
 
 Перед началом работы:
 
-- добавить строку для Task ID в Execution log со статусом `IN_PROGRESS`;
+- добавить в `docs/agent/TASK_EXECUTION_LOG.md` строку для Task ID со статусом
+  `IN_PROGRESS`;
 - не менять checkbox задачи на `[x]` заранее;
 - проверить и явно указать выполненные зависимости.
 
 После успешного выполнения:
 
 - заменить checkbox задачи с `[ ]` на `[x]`;
-- добавить в Execution log статус `DONE`;
+- добавить в `docs/agent/TASK_EXECUTION_LOG.md` статус `DONE`;
 - записать дату, agent/chat, изменённые файлы и команды проверки;
 - указать следующий Task ID, но не выполнять его.
 
 Если задача не завершена:
 
 - оставить checkbox `[ ]`;
-- записать в Execution log `IN_PROGRESS` или `BLOCKED`;
+- записать в `docs/agent/TASK_EXECUTION_LOG.md` `IN_PROGRESS` или `BLOCKED`;
 - для `BLOCKED` обязательно указать конкретный блокер;
 - не писать `DONE`, если хотя бы один критерий готовности или обязательная
   проверка не выполнены.
-
-### Execution log
-
-| Date | Task ID | Status | Agent/chat | Changed files | Verification | Blocker / next task |
-|---|---|---|---|---|---|---|
-| 2026-12-09 | O-001 | DONE | Codex (current chat) | `docs/agent/IMPLEMENTATION_CHECKLIST.md` | `git diff --check`; сверка checklist с `docs/design_draft.md` §§2.4, 2.5, 19, Decision log `docs/input-audit.md` и финальной синхронизацией `docs/source-specs/00-subprojects-index.md` | Blocker: none. Next: O-002 |
 
 ## Источник истины
 
@@ -175,9 +177,10 @@ historical findings не являются текущими implementation rules.
   Зависимости: нет.
   Критерий: текущие решения отделены от исторических audit findings; старый
   `join=10/10m` явно помечен устаревшим finding; invariants и запреты перечислены.
-- [ ] O-002 — создать tracking/handoff-процесс.
+- [x] O-002 — создать tracking/handoff-процесс.
   Зависимости: O-001.
-  Критерий: для каждой задачи есть status, owner, files, checks, blockers и next Task ID.
+  Критерий: для каждой задачи есть status, owner, files, checks, blockers и next Task ID;
+  текущий status хранится в `docs/agent/TASK_TRACKING.md`.
 - [ ] O-003 — создать shared contracts package и wire schemas.
   Зависимости: O-001, O-002.
   Критерий: IDs, tokens, room model, commands, events и nested errors описаны единообразно.

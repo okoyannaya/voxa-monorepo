@@ -49,18 +49,19 @@ docs/agent/IMPLEMENTATION_CHECKLIST.md. Тесты нужны только дл�
 docs/agent/IMPLEMENTATION_CHECKLIST.md:
 
 - все обязательные проверки прошли — агент может поставить checkbox `[x]` и
-  записать `DONE` в Execution log;
+  записать `DONE` в `docs/agent/TASK_EXECUTION_LOG.md`;
 - targeted test или typecheck не прошёл — checkbox остаётся `[ ]`, статус
   должен быть `IN_PROGRESS` или `BLOCKED`;
 - тест не запускается из-за отсутствующей зависимости — это `BLOCKED`, а не `DONE`;
 - тест, который не относится к изменённой логике, не является основанием для
   искусственной отметки задачи;
-- в Execution log записываются точная команда и краткий результат, а не только
+- в `docs/agent/TASK_EXECUTION_LOG.md` записываются точная команда и краткий
+  результат, а не только
   слова «тесты пройдены».
 
 Агент не должен отмечать задачу выполненной в docs/agent/TASK_PROMPTS.md или только в
-своём ответе. Единственная отметка состояния — checkbox и Execution log в
-docs/agent/IMPLEMENTATION_CHECKLIST.md.
+своём ответе. Единственная отметка состояния — checkbox и запись в
+`docs/agent/TASK_EXECUTION_LOG.md`.
 
 ## OTHER / SHARED / QA
 
