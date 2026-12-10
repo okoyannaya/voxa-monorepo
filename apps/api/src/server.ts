@@ -1,11 +1,17 @@
 import { pathToFileURL } from "node:url";
-import { WebSocketServer, type WebSocket } from "ws";
+import type { WebSocketServer } from "ws";
+import type { MediaBootstrapPayload } from "@voxa/contracts/events";
 import { buildApp, type HealthCounters } from "./app.js";
 import { ConfigurationError, loadConfig } from "./config/env.js";
+import { RoomStore } from "./rooms/store.js";
+import { TokenStore } from "./tokens/store.js";
+import { attachSocketServer } from "./ws/socket-server.js";
+import type { SocketIdentity } from "./ws/connection-manager.js";
 
 export interface ServerOptions {
   env?: NodeJS.ProcessEnv;
   getHealthCounters?: () => HealthCounters;
+  getMediaBootstrap?: (identity: SocketIdentity) => Promise<MediaBootstrapPayload>;
 }
 
 export interface RunningServer {
@@ -16,23 +22,18 @@ export interface RunningServer {
 
 export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
   const config = loadConfig(options.env);
-  const app = buildApp(config, { getHealthCounters: options.getHealthCounters });
-  const wsServer = new WebSocketServer({ noServer: true });
-
-  app.server.on("upgrade", (request, socket, head) => {
-    const requestUrl = new URL(request.url ?? "/", "http://localhost");
-    if (requestUrl.pathname !== "/ws") {
-      socket.destroy();
-      return;
-    }
-
-    wsServer.handleUpgrade(request, socket, head, (client) => {
-      wsServer.emit("connection", client, request);
-    });
+  const tokens = new TokenStore();
+  const rooms = new RoomStore({
+    tokens,
+    maxActiveRooms: config.maxActiveRooms,
+    maxRoomDurationMs: config.maxRoomDurationMs,
   });
-
-  wsServer.on("connection", (client: WebSocket) => {
-    client.close(1000, "Signaling bootstrap is not implemented");
+  const app = buildApp(config, { getHealthCounters: options.getHealthCounters, roomStore: rooms });
+  const wsServer = attachSocketServer(app.server, {
+    appOrigin: config.appOrigin,
+    rooms,
+    tokens,
+    getMediaBootstrap: options.getMediaBootstrap,
   });
 
   await app.listen({ host: "0.0.0.0", port: config.port });

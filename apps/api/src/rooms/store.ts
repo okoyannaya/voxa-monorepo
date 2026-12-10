@@ -12,6 +12,8 @@ import type {
   ChatMessage,
   RoomCloseReason,
   RoomStatus,
+  RoomSnapshot,
+  ReservationKind,
   ScreenShareLease,
 } from "@voxa/contracts/room";
 import type { InviteCredential, ParticipantToken, ReconnectToken } from "@voxa/contracts/tokens";
@@ -389,21 +391,75 @@ export class RoomStore {
       this.#activeRoom(roomId);
       const reservation = room.reservations.get(reservationId);
       if (!reservation || reservation.state !== "reserved") throw new ApiError("TOKEN_REPLAYED");
-      if (reservation.roomId !== roomId || reservation.participantId !== participantId ||
-          reservation.expectedConnectionGeneration !== generation ||
-          !this.#reservations.matches(reservation, participantToken)) {
-        throw new ApiError("INVALID_TOKEN");
-      }
-      const participant = room.participants.get(participantId);
-      if (!participant || participant.connectionGeneration !== generation) throw new ApiError("TOKEN_REPLAYED");
-      this.#tokens.consumeParticipant(roomId, participantId, generation, participantToken);
-      transitionParticipant(participant, "connected", this.#now());
-      reservation.state = "consumed";
-      room.reservations.delete(reservationId);
-      this.#clearReservationTimer(room, reservationId);
-      this.#clearGraceTimer(room, participantId);
-      this.#electHostIfNeeded(room);
-      this.#touch(room);
+      this.#consumeInLock(room, reservation, participantId, generation, participantToken);
+    });
+  }
+
+  #consumeInLock(
+    room: RoomAggregate,
+    reservation: ProvisionalReservation,
+    participantId: ParticipantId,
+    generation: number,
+    participantToken: unknown,
+  ): void {
+    if (reservation.roomId !== room.roomId || reservation.participantId !== participantId ||
+        reservation.expectedConnectionGeneration !== generation ||
+        !this.#reservations.matches(reservation, participantToken)) {
+      throw new ApiError("INVALID_TOKEN");
+    }
+    const participant = room.participants.get(participantId);
+    if (!participant || participant.connectionGeneration !== generation) throw new ApiError("TOKEN_REPLAYED");
+    this.#tokens.consumeParticipant(room.roomId, participantId, generation, participantToken);
+    transitionParticipant(participant, "connected", this.#now());
+    reservation.state = "consumed";
+    room.reservations.delete(reservation.reservationId);
+    this.#clearReservationTimer(room, reservation.reservationId);
+    this.#clearGraceTimer(room, participantId);
+    this.#electHostIfNeeded(room);
+    this.#touch(room);
+  }
+
+  async completeBootstrap(
+    roomId: RoomId,
+    participantId: ParticipantId,
+    generation: number,
+    participantToken: unknown,
+    kind: "room:join" | "room:reconnect",
+  ): Promise<RoomSnapshot> {
+    return this.#atomic(roomId, () => {
+      const room = this.#activeRoom(roomId);
+      this.#expireDueInLock(room);
+      this.#activeRoom(roomId);
+      const allowedKinds: ReservationKind[] = kind === "room:reconnect"
+        ? ["reconnect"] : ["create_host", "join"];
+      const reservation = Array.from(room.reservations.values()).find((candidate) =>
+        candidate.participantId === participantId && allowedKinds.includes(candidate.kind) &&
+        candidate.expectedConnectionGeneration === generation && candidate.state === "reserved");
+      if (!reservation) throw new ApiError("TOKEN_REPLAYED");
+      this.#consumeInLock(room, reservation, participantId, generation, participantToken);
+      return {
+        schemaVersion: 1,
+        roomRevision: room.roomRevision,
+        lastEventSequence: room.eventSequence,
+        room: {
+          roomId: room.roomId,
+          status: room.status,
+          maxParticipants: room.maxParticipants,
+          hostParticipantId: room.hostParticipantId,
+        },
+        participants: Array.from(room.participants.values(), (participant) => ({
+          participantId: participant.participantId,
+          displayName: participant.displayName,
+          role: participant.role,
+          state: participant.state,
+          joinedAt: participant.joinedAt,
+          connectionGeneration: participant.connectionGeneration,
+          publishedTracks: participant.publishedTracks.map((track) => ({ ...track })),
+        })),
+        publications: Array.from(room.participants.values()).flatMap((participant) =>
+          participant.publishedTracks.map((track) => ({ ...track }))),
+        chat: { messages: room.chatMessages.map((message) => ({ ...message })), truncated: false },
+      };
     });
   }
 
