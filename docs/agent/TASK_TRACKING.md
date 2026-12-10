@@ -35,7 +35,7 @@
 | O-004 | TODO | — | O-003, BE-001, BE-005 | — | — | — | — |
 | O-005 | TODO | — | backend, frontend, media, operations tasks | — | — | — | — |
 | O-006 | TODO | — | all other tasks | — | — | — | — |
-| BE-001 | TODO | — | OPS-001, O-003 | — | — | — | — |
+| BE-001 | DONE | Codex (current chat) | OPS-001, O-003 | `apps/api/package.json`, `apps/api/tsconfig.json`, `apps/api/src/config/{env,types}.ts`, `apps/api/src/app.ts`, `apps/api/src/server.ts`, `pnpm-lock.yaml`, `docs/agent/TASK_TRACKING.md`, `docs/agent/TASK_EXECUTION_LOG.md`, `docs/agent/IMPLEMENTATION_CHECKLIST.md` | Node 26.13.1; `pnpm --filter api typecheck`; `pnpm --filter api build`; config/runtime smoke with invalid env, redaction, health/readiness, PORT binding and mutation-route absence | none | OPS-002 |
 | BE-002 | TODO | — | O-003, BE-001 | — | — | — | — |
 | BE-003 | TODO | — | BE-002 | — | — | — | — |
 | BE-004 | TODO | — | BE-003 | — | — | — | — |
@@ -68,33 +68,30 @@
 
 ### Last completed task
 
-- Task ID: `O-003`
+- Task ID: `BE-001`
 - Status: `DONE`
 - Owner: `Codex (current chat)`
-- Dependencies: `O-001`, `O-002`, `OPS-001` — выполнены
-- Changed files: `packages/contracts/package.json`,
-  `packages/contracts/tsconfig.json`,
-  `packages/contracts/src/{ids,tokens,room,commands,events,errors}.ts`,
-  `pnpm-lock.yaml`, `docs/agent/TASK_TRACKING.md`,
-  `docs/agent/TASK_EXECUTION_LOG.md`, `docs/agent/IMPLEMENTATION_CHECKLIST.md`
-- Verification: `pnpm --filter @voxa/contracts typecheck`; build; frozen install;
-  self-reference imports; UUIDv4 and 32-byte base64url credential checks.
-- Blockers: Node `20.20.0` локально ниже зафиксированного требования `>=22.12.0`;
-  package typecheck/build не заблокированы.
+- Dependencies: `OPS-001`, `O-003` — выполнены
+- Changed files: `apps/api/package.json`, `apps/api/tsconfig.json`,
+  `apps/api/src/config/{env,types}.ts`, `apps/api/src/app.ts`,
+  `apps/api/src/server.ts`, `pnpm-lock.yaml`, tracking/execution files.
+- Verification: Node `26.13.1`; typecheck/build; invalid-env rejection; safe
+  redaction; health/readiness `200/503`; Render `PORT` binding; no mutation route.
+- Blockers: none
 
 ### Next task
 
-- Task ID: `BE-001`
+- Task ID: `OPS-002`
 - Status: `TODO`
-- Dependencies: `OPS-001`, `O-003` — выполнены
-- Scope: API package, runtime skeleton и config validation согласно checklist и
-  подтверждённым design-документам.
-- Перед началом: назначить owner, перевести `BE-001` в `IN_PROGRESS`, записать
+- Dependencies: `OPS-001`, `BE-001` — выполнены
+- Scope: `render.yaml`, environment schema, health/readiness bindings согласно
+  checklist и подтверждённым design-документам.
+- Перед началом: назначить owner, перевести `OPS-002` в `IN_PROGRESS`, записать
   изменяемые файлы и команду проверки.
 
 ### Контекст для нового чата
 
-Новый чат продолжает работу с `BE-001`, читая этот файл и
+Новый чат продолжает работу с `OPS-002`, читая этот файл и
 `docs/agent/IMPLEMENTATION_CHECKLIST.md`. Архитектурные решения и допустимые
 границы изменений находятся в нормативных документах, на которые ссылается
 checklist; этот tracking file не добавляет новых решений.

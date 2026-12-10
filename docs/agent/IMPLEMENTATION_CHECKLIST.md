@@ -198,7 +198,7 @@ historical findings не являются текущими implementation rules.
 
 ### Backend tasks
 
-- [ ] BE-001 — создать API package, runtime skeleton и config validation.
+- [x] BE-001 — создать API package, runtime skeleton и config validation.
   Зависимости: OPS-001, O-003.
   Критерий: backend запускается на Render PORT и отказывает при invalid config.
 - [ ] BE-002 — реализовать IDs, credentials, token hashing и error envelope.

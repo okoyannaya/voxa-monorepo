@@ -1,8 +1,8 @@
 +O-001 — Source of truth и запрещённые изменения  
 +O-002 — Tracking и handoff  
 +OPS-001 — Root workspace и scripts  
-O-003 — Shared contracts package  
-BE-001 — API package, runtime и config  
++O-003 — Shared contracts package  
++BE-001 — API package, runtime и config  
 OPS-002 — Render и environment schema  
 FE-001 — Web package, Vite shell и routes  
 BE-002 — IDs, credentials, tokens и errors  

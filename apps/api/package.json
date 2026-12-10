@@ -1,0 +1,25 @@
+{
+  "name": "api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "node --watch dist/server.js",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "@voxa/contracts": "workspace:*",
+    "fastify": "5.6.1",
+    "ws": "8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.13.4",
+    "@types/ws": "8.5.13",
+    "typescript": "5.8.3"
+  }
+}
