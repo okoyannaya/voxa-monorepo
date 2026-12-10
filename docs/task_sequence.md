@@ -6,8 +6,8 @@
 +OPS-002 — Render и environment schema  
 +FE-001 — Web package, Vite shell и routes  
 +BE-002 — IDs, credentials, tokens и errors  
-BE-003 — Room store, participants и reservations  
-BE-004 — HTTP bootstrap и read-only routes  
++BE-003 — Room store, participants и reservations  
++BE-004 — HTTP bootstrap и read-only routes  
 BE-005 — WSS server и bootstrap gate  
 BE-006 — Command dispatcher, events и snapshots  
 O-004 — Contract fixtures и deterministic clocks  
