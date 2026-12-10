@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import { generateCommandId, generateEventId, type RoomId } from "@voxa/contracts/ids";
+import { generateCommandId, generateEventId, generateParticipantId, type RoomId } from "@voxa/contracts/ids";
 import type { CommandEnvelope } from "@voxa/contracts/commands";
 import type { EventEnvelope } from "@voxa/contracts/events";
 import type { WebSocket } from "ws";
@@ -226,10 +226,42 @@ test("host transfer is authorized inside the same command path", async () => {
   await f.dispatcher.handle(host.ws, {
     commandId: generateCommandId(), type: "host:transfer-request", roomId: room.roomId,
     participantId: host.identity.participantId,
+    payload: { targetParticipantId: guest.identity.participantId, role: "host" },
+  } as unknown as CommandEnvelope, host.identity);
+  assert.equal((host.socket.sent.at(-1)?.payload as any).error.code, "INVALID_REQUEST");
+  assert.equal((await f.rooms.getRoom(room.roomId)).hostParticipantId, host.identity.participantId);
+  await f.dispatcher.handle(host.ws, {
+    commandId: generateCommandId(), type: "host:transfer-request", roomId: room.roomId,
+    participantId: host.identity.participantId,
     payload: { targetParticipantId: guest.identity.participantId },
   }, host.identity);
   assert.equal((await f.rooms.getRoom(room.roomId)).hostParticipantId, guest.identity.participantId);
   assert.ok(guest.socket.sent.some((event) => event.type === "host:changed"));
+});
+
+test("host transfer rate limit returns a nested WSS error", async () => {
+  const f = fixture();
+  const room = await f.rooms.createRoom("Host", 2);
+  const host = await f.connect(room);
+  const guestAdmission = await f.rooms.joinRoom(room.roomId, "Guest", room.inviteCredential);
+  const guest = await f.connect(guestAdmission);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await f.dispatcher.handle(host.ws, {
+      commandId: generateCommandId(), type: "host:transfer-request", roomId: room.roomId,
+      participantId: host.identity.participantId,
+      payload: { targetParticipantId: generateParticipantId() },
+    }, host.identity);
+    assert.equal((host.socket.sent.at(-1)?.payload as any).error.code, "TARGET_NOT_CONNECTED");
+  }
+  await f.dispatcher.handle(host.ws, {
+    commandId: generateCommandId(), type: "host:transfer-request", roomId: room.roomId,
+    participantId: host.identity.participantId,
+    payload: { targetParticipantId: guest.identity.participantId },
+  }, host.identity);
+  const error = (host.socket.sent.at(-1)?.payload as any).error;
+  assert.equal(error.code, "RATE_LIMITED");
+  assert.ok(error.retryAfterMs > 0 && error.retryAfterMs <= 60_000);
+  assert.equal((await f.rooms.getRoom(room.roomId)).hostParticipantId, host.identity.participantId);
 });
 
 test("sequence gap sends a fresh snapshot before the next room event", async () => {

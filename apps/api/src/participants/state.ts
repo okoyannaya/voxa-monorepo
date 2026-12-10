@@ -65,10 +65,3 @@ export function transitionParticipant(participant: ParticipantRecord, state: Par
   participant.lastHeartbeatAt = new Date(now).toISOString();
   participant.disconnectedAt = state === "temporarily_disconnected" ? now : null;
 }
-
-export function electConnectedHost(participants: Iterable<ParticipantRecord>): ParticipantRecord | null {
-  const candidates = Array.from(participants).filter((participant) => participant.state === "connected");
-  candidates.sort((a, b) => a.joinedAt.localeCompare(b.joinedAt) ||
-    a.participantId.localeCompare(b.participantId));
-  return candidates[0] ?? null;
-}

@@ -37,7 +37,8 @@ function validate(command: CommandEnvelope, identity: SocketIdentity): void {
       if (Object.keys(payload).length !== 0) throw new ApiError("INVALID_REQUEST");
       break;
     case "host:transfer-request":
-      if (typeof payload.targetParticipantId !== "string" || !isUuidV4(payload.targetParticipantId)) {
+      if (Object.keys(payload).length !== 1 ||
+          typeof payload.targetParticipantId !== "string" || !isUuidV4(payload.targetParticipantId)) {
         throw new ApiError("INVALID_REQUEST");
       }
       break;

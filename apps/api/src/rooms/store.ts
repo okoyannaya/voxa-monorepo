@@ -22,9 +22,9 @@ import { generateEventId, generateMessageId, type CommandId } from "@voxa/contra
 import type { CommandEnvelope, CommandPayloadMap } from "@voxa/contracts/commands";
 import type { EventEnvelope, EventType } from "@voxa/contracts/events";
 import { ApiError } from "../errors/api-error.js";
+import { HostService } from "../host/host-service.js";
 import {
   createParticipant,
-  electConnectedHost,
   normalizeDisplayName,
   occupancy,
   transitionParticipant,
@@ -152,6 +152,7 @@ export class RoomStore {
   readonly #now: () => number;
   readonly #maxActiveRooms: number;
   readonly #maxRoomDurationMs: number;
+  readonly #hostService: HostService;
   readonly #gracePeriodMs = RECONNECT_GRACE_PERIOD_MS;
 
   constructor(options: RoomStoreOptions = {}) {
@@ -160,6 +161,7 @@ export class RoomStore {
     this.#reservations = options.reservations ?? new ReservationService({ now: this.#now });
     this.#maxActiveRooms = options.maxActiveRooms ?? 2;
     this.#maxRoomDurationMs = options.maxRoomDurationMs ?? 7_200_000;
+    this.#hostService = new HostService(this.#now);
     positiveInteger(this.#maxActiveRooms, "maxActiveRooms");
     positiveInteger(this.#maxRoomDurationMs, "maxRoomDurationMs");
   }
@@ -295,6 +297,7 @@ export class RoomStore {
     room.chatMessages.length = 0;
     room.chatDedupe.clear();
     room.commandResults.clear();
+    this.#hostService.forgetRoom(room.roomId);
     this.#tokens.revokeRoom(room.roomId);
     room.status = "ended";
     this.#rooms.delete(room.roomId);
@@ -315,13 +318,7 @@ export class RoomStore {
   }
 
   #electHostIfNeeded(room: RoomAggregate): void {
-    if (!room.needsHostElection) return;
-    const next = electConnectedHost(room.participants.values());
-    if (!next) return;
-    for (const participant of room.participants.values()) participant.role = "participant";
-    next.role = "host";
-    room.hostParticipantId = next.participantId;
-    room.needsHostElection = false;
+    this.#hostService.electIfNeeded(room);
   }
 
   #removeParticipant(
@@ -548,8 +545,12 @@ export class RoomStore {
     room.reservations.delete(reservation.reservationId);
     this.#clearReservationTimer(room, reservation.reservationId);
     this.#clearGraceTimer(room, participantId);
+    const previousHost = room.hostParticipantId;
     this.#electHostIfNeeded(room);
     this.#touch(room);
+    if (room.hostParticipantId !== previousHost) {
+      this.#queueEvent(room, "host:changed", { hostParticipantId: room.hostParticipantId });
+    }
   }
 
   async completeBootstrap(
@@ -700,16 +701,13 @@ export class RoomStore {
           break;
         }
         case "host:transfer-request": {
-          if (room.hostParticipantId !== participant.participantId) throw new ApiError("NOT_HOST");
-          const target = room.participants.get(
+          const targetId = this.#hostService.transfer(
+            room, participant.participantId,
             (command.payload as CommandPayloadMap["host:transfer-request"]).targetParticipantId,
+            command.expectedRoomRevision,
           );
-          if (!target || target.state !== "connected") throw new ApiError("TARGET_NOT_CONNECTED");
-          participant.role = "participant";
-          target.role = "host";
-          room.hostParticipantId = target.participantId;
           this.#touch(room);
-          events.push({ type: "host:changed", payload: { hostParticipantId: target.participantId } });
+          events.push({ type: "host:changed", payload: { hostParticipantId: targetId } });
           break;
         }
         case "room:leave": {
