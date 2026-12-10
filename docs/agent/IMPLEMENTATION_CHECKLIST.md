@@ -257,7 +257,7 @@ historical findings не являются текущими implementation rules.
 
 ### Frontend tasks
 
-- [ ] FE-001 — создать web package, Vite shell и маршруты.
+- [x] FE-001 — создать web package, Vite shell и маршруты.
   Зависимости: OPS-001, O-003.
   Критерий: / и /room/:roomId собираются; /ended и /connection-error routes отсутствуют.
 - [ ] FE-002 — реализовать HTTP client, create/join flow и pre-join.

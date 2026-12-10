@@ -50,7 +50,7 @@
 | BE-013 | TODO | — | BE-006, BE-009 | — | — | — | — |
 | BE-014 | TODO | — | BE-006, O-003 | — | — | — | — |
 | BE-015 | TODO | — | BE-002, BE-005, BE-007, BE-011 | — | — | — | — |
-| FE-001 | TODO | — | OPS-001, O-003 | — | — | — | — |
+| FE-001 | DONE | Codex (current chat) | OPS-001, O-003 | `apps/web/package.json`, `apps/web/tsconfig.json`, `apps/web/vite.config.ts`, `apps/web/index.html`, `apps/web/src/{main,App,routes}.tsx`, `apps/web/src/routes/{home,room}.tsx`, `pnpm-lock.yaml`, `docs/agent/TASK_TRACKING.md`, `docs/agent/TASK_EXECUTION_LOG.md`, `docs/agent/IMPLEMENTATION_CHECKLIST.md` | Node `26.13.1`; `pnpm --filter web typecheck`; `pnpm --filter web build`; route and public-secret checks | none | FE-002 |
 | FE-002 | TODO | — | BE-004, FE-001 | — | — | — | — |
 | FE-003 | TODO | — | BE-005, BE-006, FE-002 | — | — | — | — |
 | FE-004 | TODO | — | FE-003 | — | — | — | — |
@@ -68,30 +68,33 @@
 
 ### Last completed task
 
-- Task ID: `OPS-002`
+- Task ID: `FE-001`
 - Status: `DONE`
 - Owner: `Codex (current chat)`
-- Dependencies: `OPS-001`, `BE-001` — выполнены
-- Changed files: `render.yaml`, `apps/api/src/ready.ts`,
-  `apps/api/src/config/{env,types}.ts`, `apps/api/src/app.ts`, `.env.example`,
-  tracking/execution files.
-- Verification: YAML parse/schema; Node `26.13.1` typecheck/build; readiness
-  `503/200`; Render `PORT` binding; secret/value policy check.
+- Dependencies: `OPS-001`, `O-003` — выполнены
+- Changed files: `apps/web/package.json`, `apps/web/tsconfig.json`,
+  `apps/web/vite.config.ts`, `apps/web/index.html`,
+  `apps/web/src/{main,App,routes}.tsx`,
+  `apps/web/src/routes/{home,room}.tsx`, `pnpm-lock.yaml`, tracking/execution
+  files.
+- Verification: Node `26.13.1`; `pnpm --filter web typecheck`; Vite production
+  build; only `/` and `/room/:roomId`; no `/ended`, `/connection-error` or
+  frontend secret references.
 - Blockers: none
 
 ### Next task
 
-- Task ID: `FE-001`
+- Task ID: `FE-002`
 - Status: `TODO`
-- Dependencies: `OPS-001`, `O-003` — выполнены
-- Scope: web package, Vite shell и маршруты согласно checklist и
+- Dependencies: `BE-004`, `FE-001` — FE-001 выполнена; BE-004 ожидает
+- Scope: HTTP client, create/join flow и pre-join согласно checklist и
   подтверждённым design-документам.
-- Перед началом: назначить owner, перевести `FE-001` в `IN_PROGRESS`, записать
+- Перед началом: назначить owner, перевести `FE-002` в `IN_PROGRESS`, записать
   изменяемые файлы и команду проверки.
 
 ### Контекст для нового чата
 
-Новый чат продолжает работу с `FE-001`, читая этот файл и
+Новый чат продолжает работу с `FE-002`, читая этот файл и
 `docs/agent/IMPLEMENTATION_CHECKLIST.md`. Архитектурные решения и допустимые
 границы изменений находятся в нормативных документах, на которые ссылается
 checklist; этот tracking file не добавляет новых решений.
