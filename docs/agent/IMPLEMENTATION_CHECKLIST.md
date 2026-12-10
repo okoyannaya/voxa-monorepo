@@ -259,7 +259,7 @@ historical findings не являются текущими implementation rules.
 
 - [x] FE-001 — создать web package, Vite shell и маршруты.
   Зависимости: OPS-001, O-003.
-  Критерий: / и /room/:roomId собираются; /ended и /connection-error routes отсутствуют.
+  Критерий: /, /room/:roomId и fallback/404 собираются; /ended и /connection-error routes отсутствуют.
 - [ ] FE-002 — реализовать HTTP client, create/join flow и pre-join.
   Зависимости: BE-004, FE-001.
   Критерий: bootstrap/session data хранится только в session memory, WSS открывается после HTTP bootstrap.

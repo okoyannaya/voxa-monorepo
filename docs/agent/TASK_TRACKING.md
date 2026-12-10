@@ -50,7 +50,7 @@
 | BE-013 | TODO | — | BE-006, BE-009 | — | — | — | — |
 | BE-014 | TODO | — | BE-006, O-003 | — | — | — | — |
 | BE-015 | TODO | — | BE-002, BE-005, BE-007, BE-011 | — | — | — | — |
-| FE-001 | DONE | Codex (current chat) | OPS-001, O-003 | `apps/web/package.json`, `apps/web/tsconfig.json`, `apps/web/vite.config.ts`, `apps/web/index.html`, `apps/web/src/{main,App,routes}.tsx`, `apps/web/src/routes/{home,room}.tsx`, `pnpm-lock.yaml`, `docs/agent/TASK_TRACKING.md`, `docs/agent/TASK_EXECUTION_LOG.md`, `docs/agent/IMPLEMENTATION_CHECKLIST.md` | Node `26.13.1`; `pnpm --filter web typecheck`; `pnpm --filter web build`; route and public-secret checks | none | FE-002 |
+| FE-001 | DONE | Codex (current chat) | OPS-001, O-003 | `apps/web/package.json`, `apps/web/tsconfig.json`, `apps/web/vite.config.ts`, `apps/web/index.html`, `apps/web/src/{main,App,routes}.tsx`, `apps/web/src/routes/{home,room,not-found}.tsx`, `pnpm-lock.yaml`, `docs/agent/TASK_TRACKING.md`, `docs/agent/TASK_EXECUTION_LOG.md`, `docs/agent/IMPLEMENTATION_CHECKLIST.md` | Node `26.13.1`; `pnpm --filter web typecheck`; `pnpm --filter web build`; `/`, `/room/:roomId`, wildcard fallback/404; no `/ended`, `/connection-error` or frontend secret references | none | FE-002 |
 | FE-002 | TODO | — | BE-004, FE-001 | — | — | — | — |
 | FE-003 | TODO | — | BE-005, BE-006, FE-002 | — | — | — | — |
 | FE-004 | TODO | — | FE-003 | — | — | — | — |
@@ -75,11 +75,11 @@
 - Changed files: `apps/web/package.json`, `apps/web/tsconfig.json`,
   `apps/web/vite.config.ts`, `apps/web/index.html`,
   `apps/web/src/{main,App,routes}.tsx`,
-  `apps/web/src/routes/{home,room}.tsx`, `pnpm-lock.yaml`, tracking/execution
-  files.
+  `apps/web/src/routes/{home,room,not-found}.tsx`, `pnpm-lock.yaml`,
+  tracking/execution files.
 - Verification: Node `26.13.1`; `pnpm --filter web typecheck`; Vite production
-  build; only `/` and `/room/:roomId`; no `/ended`, `/connection-error` or
-  frontend secret references.
+  build; `/`, `/room/:roomId` and wildcard fallback/404; no `/ended`,
+  `/connection-error` or frontend secret references.
 - Blockers: none
 
 ### Next task
