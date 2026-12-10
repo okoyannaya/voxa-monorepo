@@ -15,6 +15,7 @@ import type {
   RoomSnapshot,
   ReservationKind,
   ScreenShareLease,
+  ScreenTrackName,
   TrackState,
 } from "@voxa/contracts/room";
 import type { InviteCredential, ParticipantToken, ReconnectToken } from "@voxa/contracts/tokens";
@@ -23,6 +24,11 @@ import type { CommandEnvelope, CommandPayloadMap } from "@voxa/contracts/command
 import type { EventEnvelope, EventType } from "@voxa/contracts/events";
 import { ApiError } from "../errors/api-error.js";
 import { HostService } from "../host/host-service.js";
+import { LeaseService, type LeaseFence } from "../screen-share/lease-service.js";
+import {
+  expireLease, releaseLease, releaseParticipantLease,
+  type LeaseCleanupReason,
+} from "../screen-share/lease-cleanup.js";
 import {
   createParticipant,
   normalizeDisplayName,
@@ -46,6 +52,8 @@ interface RoomAggregate {
   expiredParticipants: Set<ParticipantId>;
   reservations: Map<ReservationId, ProvisionalReservation>;
   screenShareLease: ScreenShareLease | null;
+  screenShareGeneration: number;
+  screenShareTimer: Timer | null;
   chatMessages: ChatMessage[];
   chatDedupe: Map<string, string>;
   commandResults: Map<CommandId, StoredCommand>;
@@ -153,6 +161,7 @@ export class RoomStore {
   readonly #maxActiveRooms: number;
   readonly #maxRoomDurationMs: number;
   readonly #hostService: HostService;
+  readonly #leaseService: LeaseService;
   readonly #gracePeriodMs = RECONNECT_GRACE_PERIOD_MS;
 
   constructor(options: RoomStoreOptions = {}) {
@@ -162,6 +171,7 @@ export class RoomStore {
     this.#maxActiveRooms = options.maxActiveRooms ?? 2;
     this.#maxRoomDurationMs = options.maxRoomDurationMs ?? 7_200_000;
     this.#hostService = new HostService(this.#now);
+    this.#leaseService = new LeaseService(this.#now);
     positiveInteger(this.#maxActiveRooms, "maxActiveRooms");
     positiveInteger(this.#maxRoomDurationMs, "maxRoomDurationMs");
   }
@@ -255,6 +265,22 @@ export class RoomStore {
     room.graceTimers.set(participant.participantId, timer);
   }
 
+  #scheduleScreenTimer(room: RoomAggregate, lease: ScreenShareLease): void {
+    this.#clearScreenTimer(room);
+    const deadline = Math.min(
+      Date.parse(lease.reservationExpiresAt), Date.parse(lease.publicationAckDeadline) + 1,
+    );
+    const delay = Math.max(0, deadline - this.#now());
+    const timer = setTimeout(() => { void this.sweepExpired(room.roomId); }, delay);
+    timer.unref();
+    room.screenShareTimer = timer;
+  }
+
+  #clearScreenTimer(room: RoomAggregate): void {
+    if (room.screenShareTimer) clearTimeout(room.screenShareTimer);
+    room.screenShareTimer = null;
+  }
+
   #clearReservationTimer(room: RoomAggregate, id: ReservationId): void {
     const timer = room.reservationTimers.get(id);
     if (timer) clearTimeout(timer);
@@ -273,6 +299,7 @@ export class RoomStore {
   ): void {
     if (room.status !== "active") return;
     room.status = "ending";
+    this.#clearScreenTimer(room);
     if (!alreadyTouched) this.#touch(room);
     const event = deferred ? null : this.#lifecycleEvent(room, "room:ended", { reason }) as EventEnvelope<"room:ended">;
     this.#pendingClose.set(room.roomId, {
@@ -290,6 +317,7 @@ export class RoomStore {
     for (const id of room.reservationTimers.keys()) this.#clearReservationTimer(room, id);
     for (const id of room.graceTimers.keys()) this.#clearGraceTimer(room, id);
     if (room.deadlineTimer) clearTimeout(room.deadlineTimer);
+    this.#clearScreenTimer(room);
     room.reservations.clear();
     room.participants.clear();
     room.expiredParticipants.clear();
@@ -337,13 +365,20 @@ export class RoomStore {
     this.#clearGraceTimer(room, participantId);
     transitionParticipant(participant, "left", this.#now());
     room.participants.delete(participantId);
-    if (room.screenShareLease?.participantId === participantId) room.screenShareLease = null;
+    const releasedLease = releaseParticipantLease(
+      room, participantId, participant.connectionGeneration, "participant_left",
+    );
+    if (releasedLease) this.#clearScreenTimer(room);
     if (expiredGrace) room.expiredParticipants.add(participantId);
     this.#tokens.revokeParticipant(room.roomId, participantId);
     if (participantId === room.hostParticipantId) room.needsHostElection = true;
     const previousHost = room.hostParticipantId;
     this.#electHostIfNeeded(room);
     this.#touch(room);
+    if (releasedLease) this.#queueEvent(room, "screen-share:stopped", {
+      claimId: releasedLease.claimId, participantId, generation: releasedLease.generation,
+      trackNames: [...releasedLease.trackNames],
+    });
     if (lifecycle) {
       this.#queueEvent(room, "participant:left", { participantId, state: "left" });
       if (room.participants.size > 0 && room.hostParticipantId !== previousHost) {
@@ -384,6 +419,15 @@ export class RoomStore {
       this.#expireReservationInLock(room, reservation);
       if (room.status !== "active") return;
     }
+    const expiredScreen = expireLease(room, this.#now());
+    if (expiredScreen) {
+      this.#clearScreenTimer(room);
+      this.#touch(room);
+      this.#queueEvent(room, "screen-share:stopped", {
+        claimId: expiredScreen.claimId, participantId: expiredScreen.participantId,
+        generation: expiredScreen.generation, trackNames: [...expiredScreen.trackNames],
+      });
+    }
     for (const participant of room.participants.values()) {
       if (participant.state === "temporarily_disconnected" && participant.disconnectedAt !== null &&
           this.#now() - participant.disconnectedAt >= this.#gracePeriodMs) {
@@ -422,6 +466,8 @@ export class RoomStore {
         expiredParticipants: new Set(),
         reservations: new Map([[reservation.reservationId, reservation]]),
         screenShareLease: null,
+        screenShareGeneration: 0,
+        screenShareTimer: null,
         chatMessages: [],
         chatDedupe: new Map(),
         commandResults: new Map(),
@@ -700,6 +746,30 @@ export class RoomStore {
           events.push({ type: "chat:message", payload: message });
           break;
         }
+        case "screen-share:claim": {
+          const requested = (command.payload as CommandPayloadMap["screen-share:claim"]).trackNames;
+          const lease = this.#leaseService.claim(
+            room, participant.participantId, generation, requested,
+          );
+          this.#scheduleScreenTimer(room, lease);
+          this.#touch(room);
+          result = lease;
+          break;
+        }
+        case "screen-share:release": {
+          const fence = command.payload as CommandPayloadMap["screen-share:release"];
+          const released = releaseLease(room, participant.participantId, fence, "explicit_stop");
+          if (released) {
+            this.#clearScreenTimer(room);
+            this.#touch(room);
+            events.push({ type: "screen-share:stopped", payload: {
+              claimId: released.claimId, participantId: participant.participantId,
+              generation: released.generation, trackNames: [...released.trackNames],
+            } });
+          }
+          result = { released: released !== null };
+          break;
+        }
         case "host:transfer-request": {
           const targetId = this.#hostService.transfer(
             room, participant.participantId,
@@ -748,6 +818,53 @@ export class RoomStore {
     });
   }
 
+  /** Backend-only provider acknowledgement; a browser media:state cannot activate a lease. */
+  async acknowledgeScreenPublication(
+    roomId: RoomId, participantId: ParticipantId, fence: LeaseFence,
+    publishedTracks: readonly ScreenTrackName[],
+  ): Promise<boolean> {
+    return this.#atomic(roomId, () => {
+      const room = this.#rooms.get(roomId);
+      if (!room || room.status !== "active") return false;
+      this.#expireDueInLock(room);
+      if (room.status !== "active") return false;
+      const participant = room.participants.get(participantId);
+      if (!participant || participant.state !== "connected" ||
+          participant.connectionGeneration !== fence.connectionGeneration) return false;
+      const active = this.#leaseService.acknowledgePublication(
+        room, participantId, fence, publishedTracks,
+      );
+      if (!active) return false;
+      this.#clearScreenTimer(room);
+      this.#touch(room);
+      this.#queueEvent(room, "screen-share:started", {
+        claimId: active.claimId, participantId, generation: active.generation,
+        trackNames: [...active.trackNames],
+      });
+      return true;
+    });
+  }
+
+  /** Provider/UI cleanup paths share the same fenced transition. */
+  async releaseScreenShare(
+    roomId: RoomId, participantId: ParticipantId, fence: LeaseFence,
+    reason: LeaseCleanupReason,
+  ): Promise<boolean> {
+    return this.#atomic(roomId, () => {
+      const room = this.#rooms.get(roomId);
+      if (!room || room.status !== "active") return false;
+      const released = releaseLease(room, participantId, fence, reason);
+      if (!released) return false;
+      this.#clearScreenTimer(room);
+      this.#touch(room);
+      this.#queueEvent(room, "screen-share:stopped", {
+        claimId: released.claimId, participantId, generation: released.generation,
+        trackNames: [...released.trackNames],
+      });
+      return true;
+    });
+  }
+
   async markDisconnected(roomId: RoomId, participantId: ParticipantId, generation: number): Promise<void> {
     return this.#atomic(roomId, () => {
       const room = this.#activeRoom(roomId);
@@ -758,12 +875,14 @@ export class RoomStore {
       if (participant.state !== "connected") throw new ApiError("INVALID_REQUEST");
       this.#tokens.markDisconnected(roomId, participantId, generation);
       transitionParticipant(participant, "temporarily_disconnected", this.#now());
-      if (room.screenShareLease?.participantId === participantId &&
-          room.screenShareLease.connectionGeneration === generation) {
-        room.screenShareLease = null;
-      }
+      const releasedLease = releaseParticipantLease(room, participantId, generation, "disconnect");
+      if (releasedLease) this.#clearScreenTimer(room);
       this.#scheduleGrace(room, participant);
       this.#touch(room);
+      if (releasedLease) this.#queueEvent(room, "screen-share:stopped", {
+        claimId: releasedLease.claimId, participantId, generation: releasedLease.generation,
+        trackNames: [...releasedLease.trackNames],
+      });
       this.#queueEvent(room, "participant:updated", {
         participantId: participant.participantId, displayName: participant.displayName,
         role: participant.role, state: participant.state, joinedAt: participant.joinedAt,
@@ -870,7 +989,8 @@ export class RoomStore {
   activeTimerCount(): number {
     let count = 0;
     for (const room of this.#rooms.values()) {
-      count += room.reservationTimers.size + room.graceTimers.size + Number(room.deadlineTimer !== null);
+      count += room.reservationTimers.size + room.graceTimers.size +
+        Number(room.deadlineTimer !== null) + Number(room.screenShareTimer !== null);
     }
     return count;
   }

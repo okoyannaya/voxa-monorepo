@@ -4,6 +4,7 @@ import test from "node:test";
 import { generateCommandId, generateEventId, generateParticipantId, type RoomId } from "@voxa/contracts/ids";
 import type { CommandEnvelope } from "@voxa/contracts/commands";
 import type { EventEnvelope } from "@voxa/contracts/events";
+import type { ScreenShareLease } from "@voxa/contracts/room";
 import type { WebSocket } from "ws";
 import { RoomStore, type AdmissionResult } from "../rooms/store.js";
 import { SnapshotService } from "../rooms/snapshot-service.js";
@@ -262,6 +263,62 @@ test("host transfer rate limit returns a nested WSS error", async () => {
   assert.equal(error.code, "RATE_LIMITED");
   assert.ok(error.retryAfterMs > 0 && error.retryAfterMs <= 60_000);
   assert.equal((await f.rooms.getRoom(room.roomId)).hostParticipantId, host.identity.participantId);
+});
+
+test("screen claim is private until provider ack and stale release cannot clear a newer claim", async () => {
+  const f = fixture();
+  const room = await f.rooms.createRoom("Host", 2);
+  const host = await f.connect(room);
+  const guestAdmission = await f.rooms.joinRoom(room.roomId, "Guest", room.inviteCredential);
+  const guest = await f.connect(guestAdmission);
+  host.socket.sent.length = 0;
+  guest.socket.sent.length = 0;
+  await f.dispatcher.handle(host.ws, {
+    commandId: generateCommandId(), type: "screen-share:claim", roomId: room.roomId,
+    participantId: host.identity.participantId, payload: { trackNames: ["screen", "screen_audio"] },
+  }, host.identity);
+  const claimAck = host.socket.sent.at(-1)!;
+  assert.equal(claimAck.type, "command:ack");
+  const first = (claimAck.payload as { result: ScreenShareLease }).result;
+  assert.equal(first.state, "reserved");
+  assert.equal(guest.socket.sent.some((event) => event.type === "screen-share:started"), false);
+  await f.dispatcher.handle(host.ws, {
+    commandId: generateCommandId(), type: "media:state", roomId: room.roomId,
+    participantId: host.identity.participantId,
+    payload: { trackName: "screen", source: "screen", state: "published", enabled: true },
+  }, host.identity);
+  assert.equal((host.socket.sent.at(-1)?.payload as any).error.code, "INVALID_REQUEST");
+  assert.equal(guest.socket.sent.some((event) => event.type === "screen-share:started"), false);
+  await f.dispatcher.handle(guest.ws, {
+    commandId: generateCommandId(), type: "screen-share:claim", roomId: room.roomId,
+    participantId: guest.identity.participantId, payload: {},
+  }, guest.identity);
+  assert.equal((guest.socket.sent.at(-1)?.payload as any).error.code, "SCREEN_SHARE_BUSY");
+  await f.dispatcher.handle(host.ws, {
+    commandId: generateCommandId(), type: "screen-share:release", roomId: room.roomId,
+    participantId: host.identity.participantId,
+    payload: { claimId: first.claimId, generation: first.generation,
+      connectionGeneration: first.connectionGeneration },
+  }, host.identity);
+  assert.ok(guest.socket.sent.some((event) => event.type === "screen-share:stopped"));
+  await f.dispatcher.handle(guest.ws, {
+    commandId: generateCommandId(), type: "screen-share:claim", roomId: room.roomId,
+    participantId: guest.identity.participantId, payload: {},
+  }, guest.identity);
+  const second = (guest.socket.sent.at(-1)?.payload as { result: ScreenShareLease }).result;
+  assert.equal(second.generation, first.generation + 1);
+  await f.dispatcher.handle(host.ws, {
+    commandId: generateCommandId(), type: "screen-share:release", roomId: room.roomId,
+    participantId: host.identity.participantId,
+    payload: { claimId: first.claimId, generation: first.generation,
+      connectionGeneration: first.connectionGeneration },
+  }, host.identity);
+  assert.equal(((host.socket.sent.at(-1)?.payload as { result: { released: boolean } }).result).released, false);
+  await f.dispatcher.handle(guest.ws, {
+    commandId: generateCommandId(), type: "screen-share:claim", roomId: room.roomId,
+    participantId: guest.identity.participantId, payload: {},
+  }, guest.identity);
+  assert.equal((guest.socket.sent.at(-1)?.payload as any).error.code, "SCREEN_SHARE_BUSY");
 });
 
 test("sequence gap sends a fresh snapshot before the next room event", async () => {

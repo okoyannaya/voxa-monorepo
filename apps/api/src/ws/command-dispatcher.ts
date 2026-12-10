@@ -42,6 +42,23 @@ function validate(command: CommandEnvelope, identity: SocketIdentity): void {
         throw new ApiError("INVALID_REQUEST");
       }
       break;
+    case "screen-share:claim":
+      if (Object.keys(payload).some((key) => key !== "trackNames") ||
+          (payload.trackNames !== undefined &&
+            (!Array.isArray(payload.trackNames) ||
+              (payload.trackNames.length !== 1 && payload.trackNames.length !== 2) ||
+              payload.trackNames[0] !== "screen" ||
+              (payload.trackNames.length === 2 && payload.trackNames[1] !== "screen_audio")))) {
+        throw new ApiError("INVALID_REQUEST");
+      }
+      break;
+    case "screen-share:release":
+      if (Object.keys(payload).length !== 3 || !isUuidV4(String(payload.claimId)) ||
+          !Number.isSafeInteger(payload.generation) || Number(payload.generation) < 1 ||
+          !Number.isSafeInteger(payload.connectionGeneration) || Number(payload.connectionGeneration) < 0) {
+        throw new ApiError("INVALID_REQUEST");
+      }
+      break;
     case "chat:send":
       if (typeof payload.text !== "string" || !command.clientMessageId ||
           payload.text.trim().length === 0 || Array.from(payload.text).length > 1000) {
