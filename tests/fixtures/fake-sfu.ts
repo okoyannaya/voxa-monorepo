@@ -7,6 +7,7 @@ import {
   type RenegotiateInput, type RenegotiateResult, type SfuConnectionApi,
   type SfuOperation, type SfuSession, type SfuSessionSnapshot,
   type SfuTrackBatchResult, type SfuTrackResult, type SubscribeTracksInput,
+  type UpdateTracksInput,
 } from "../../apps/api/src/sfu/sfu-connection-api.js";
 
 export type FakeSfuOperation = SfuOperation;
@@ -33,6 +34,7 @@ interface FakeTrack {
   trackName: TrackName;
   publisherSessionId?: string;
   publisherTrackId?: string;
+  enabled: boolean;
 }
 
 interface FakeSession extends SfuSession {
@@ -201,7 +203,7 @@ export class FakeSfuConnectionApi implements SfuConnectionApi {
           return;
         }
         const trackId = `fake-track-${++this.#nextTrack}`;
-        session.tracks.set(trackId, { trackId, trackName: track.trackName });
+        session.tracks.set(trackId, { trackId, trackName: track.trackName, enabled: true });
         results.push(this.#accepted(track.trackName, trackId));
         acceptedNew = true;
       });
@@ -252,6 +254,7 @@ export class FakeSfuConnectionApi implements SfuConnectionApi {
           trackId, trackName: track.trackName,
           publisherSessionId: track.publisherSessionId,
           publisherTrackId: publication.trackId,
+          enabled: true,
         });
         results.push(this.#accepted(track.trackName, trackId, track.publisherSessionId));
         acceptedNew = true;
@@ -271,6 +274,24 @@ export class FakeSfuConnectionApi implements SfuConnectionApi {
       }
       session.negotiationRequired = false;
       return { answerSdp: `fake-answer-${session.sessionId}` };
+    });
+  }
+
+  async updateTracks(input: UpdateTracksInput): Promise<SfuTrackBatchResult> {
+    return this.#serialize(input.sessionId, () => {
+      this.#record({ operation: "updateTracks", sessionId: input.sessionId,
+        trackIds: input.tracks.map((track) => track.trackId) });
+      const session = this.#session(input.sessionId);
+      this.#check(this.#nextOutcome("updateTracks"));
+      const results = input.tracks.map((track): SfuTrackResult => {
+        const existing = session.tracks.get(track.trackId);
+        if (!existing || existing.trackName !== track.trackName) {
+          return this.#failed(track.trackName, "TRACK_NOT_FOUND");
+        }
+        existing.enabled = track.enabled;
+        return this.#accepted(existing.trackName, existing.trackId, existing.publisherSessionId);
+      });
+      return { results, negotiationRequired: false };
     });
   }
 

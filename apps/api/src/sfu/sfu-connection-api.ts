@@ -3,7 +3,7 @@ import type { TrackName } from "@voxa/contracts/room";
 
 export type SfuSessionRole = "publish" | "receive";
 export type SfuOperation =
-  | "createSession" | "publishTracks" | "subscribeTracks"
+  | "createSession" | "publishTracks" | "subscribeTracks" | "updateTracks"
   | "closeTracks" | "renegotiate" | "inspectSession" | "closeSession";
 
 export interface CreateSessionInput {
@@ -58,6 +58,11 @@ export interface CloseTracksInput {
   trackIds: readonly string[];
 }
 
+export interface UpdateTracksInput {
+  sessionId: string;
+  tracks: readonly { trackId: string; trackName: TrackName; enabled: boolean }[];
+}
+
 export interface RenegotiateInput {
   sessionId: string;
   offerSdp: string;
@@ -81,6 +86,7 @@ export interface SfuConnectionApi {
   createSession(input: CreateSessionInput): Promise<SfuSession>;
   publishTracks(input: PublishTracksInput): Promise<SfuTrackBatchResult>;
   subscribeTracks(input: SubscribeTracksInput): Promise<SfuTrackBatchResult>;
+  updateTracks(input: UpdateTracksInput): Promise<SfuTrackBatchResult>;
   closeTracks(input: CloseTracksInput): Promise<void>;
   renegotiate(input: RenegotiateInput): Promise<RenegotiateResult>;
   inspectSession(sessionId: string): Promise<SfuSessionSnapshot>;
@@ -132,7 +138,8 @@ export function providerRetryDecision(
     failure.status === 408 || failure.status === 429 ||
     (failure.status !== undefined && failure.status >= 500 && failure.status <= 599)
   );
-  const retryableTrack = (operation === "publishTracks" || operation === "subscribeTracks") &&
+  const retryableTrack = (operation === "publishTracks" || operation === "subscribeTracks" ||
+    operation === "updateTracks") &&
     typeof failure === "object" && failure !== null && "retryable" in failure &&
     failure.retryable === true;
   const retryable = retryableProvider || retryableTrack;
