@@ -14,8 +14,8 @@
 +BE-007 — Heartbeat, disconnect и closeRoom  
 +BE-008 — SFU interface и fake provider  
 +BE-009 — Cloudflare Connection API adapter  
-BE-010 — TURN и ICE server filtering  
-BE-011 — media:bootstrap service  
++BE-010 — TURN и ICE server filtering  
++BE-011 — media:bootstrap service  
 BE-012 — Host transfer и election  
 BE-013 — Screen-share lease  
 BE-014 — Chat, reactions и rate limits  

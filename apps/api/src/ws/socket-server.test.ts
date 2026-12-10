@@ -22,7 +22,9 @@ async function fixture(withMedia = true) {
     tokens,
     getMediaBootstrap: withMedia ? async () => {
       mediaCalls++;
-      return { iceServers: [], appId: "test-app", publishSessionData: {}, receiveSessionData: {} };
+      return { iceServers: [], appId: "test-app",
+        publishSessionData: { sessionId: "fixture-publish" },
+        receiveSessionData: { sessionId: "fixture-receive" } };
     } : undefined,
   });
   server.listen(0, "127.0.0.1");

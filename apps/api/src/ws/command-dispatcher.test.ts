@@ -28,7 +28,9 @@ function fixture() {
   const connections = new ConnectionManager();
   const publisher = new EventPublisher(connections, new SnapshotService(rooms));
   const dispatcher = new CommandDispatcher(rooms, connections, publisher);
-  const media = { iceServers: [], appId: "test", publishSessionData: {}, receiveSessionData: {} };
+  const media = { iceServers: [], appId: "test",
+    publishSessionData: { sessionId: "fixture-publish" },
+    receiveSessionData: { sessionId: "fixture-receive" } };
 
   async function connect(
     admission: AdmissionResult,
@@ -279,7 +281,9 @@ test("snapshot cutover buffers newer events until snapshot and media bootstrap a
   }]);
   assert.equal(socket.sent.length, 0);
   await f.publisher.completeCutover(ws, completion,
-    { iceServers: [], appId: "test", publishSessionData: {}, receiveSessionData: {} }, generateCommandId());
+    { iceServers: [], appId: "test",
+      publishSessionData: { sessionId: "fixture-publish" },
+      receiveSessionData: { sessionId: "fixture-receive" } }, generateCommandId());
   assert.deepEqual(socket.sent.map((event) => event.type), [
     "room:snapshot", "media:bootstrap", "command:ack", "reaction:received",
   ]);

@@ -50,7 +50,9 @@ function fixture() {
     );
     assert.equal(connections.bind(ws, completion.snapshot.roomRevision), true);
     await publisher.completeCutover(ws, completion, {
-      iceServers: [], appId: "fixture", publishSessionData: {}, receiveSessionData: {},
+      iceServers: [], appId: "fixture",
+      publishSessionData: { sessionId: "fixture-publish" },
+      receiveSessionData: { sessionId: "fixture-receive" },
     }, generateCommandId());
     heartbeat.start(ws, identity);
     return { socket, ws, identity };

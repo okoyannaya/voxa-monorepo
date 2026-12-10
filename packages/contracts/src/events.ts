@@ -21,11 +21,16 @@ export interface IceServer {
   credential?: string;
 }
 
+/** Browser-visible provider connection identifier; no provider credentials or diagnostics. */
+export interface MediaSessionData {
+  sessionId: string;
+}
+
 export interface MediaBootstrapPayload {
   iceServers: IceServer[];
   appId: string;
-  publishSessionData: Record<string, unknown>;
-  receiveSessionData: Record<string, unknown>;
+  publishSessionData: MediaSessionData;
+  receiveSessionData: MediaSessionData;
 }
 
 export type EventType =
