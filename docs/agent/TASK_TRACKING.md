@@ -31,7 +31,7 @@
 |---|---|---|---|---|---|---|---|
 | O-001 | DONE | Codex (current chat) | — | `docs/agent/IMPLEMENTATION_CHECKLIST.md` | `git diff --check`; сверка source of truth и запретов | none | O-002 |
 | O-002 | DONE | Codex (current chat) | O-001 | `docs/agent/TASK_TRACKING.md`, `docs/agent/IMPLEMENTATION_CHECKLIST.md` | `git diff --check`; проверка реестра и handoff | none | O-003 |
-| O-003 | TODO | — | O-001, O-002 | — | — | — | — |
+| O-003 | DONE | Codex (current chat) | O-001, O-002, OPS-001 | `packages/contracts/package.json`, `packages/contracts/tsconfig.json`, `packages/contracts/src/{ids,tokens,room,commands,events,errors}.ts`, `pnpm-lock.yaml`, `docs/agent/TASK_TRACKING.md`, `docs/agent/TASK_EXECUTION_LOG.md`, `docs/agent/IMPLEMENTATION_CHECKLIST.md` | `pnpm --filter @voxa/contracts typecheck`; `pnpm --filter @voxa/contracts build`; frozen install; package self-reference and UUID/credential checks | Node 20.20.0 locally; required Node is >=22.12.0 | BE-001 |
 | O-004 | TODO | — | O-003, BE-001, BE-005 | — | — | — | — |
 | O-005 | TODO | — | backend, frontend, media, operations tasks | — | — | — | — |
 | O-006 | TODO | — | all other tasks | — | — | — | — |
@@ -68,33 +68,33 @@
 
 ### Last completed task
 
-- Task ID: `OPS-001`
+- Task ID: `O-003`
 - Status: `DONE`
 - Owner: `Codex (current chat)`
-- Dependencies: `O-001`, `O-002` — выполнены
-- Changed files: `package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`,
-  `tsconfig.base.json`, `README.md`, `.gitignore`, `.env.example`,
-  `docs/agent/TASK_TRACKING.md`, `docs/agent/TASK_EXECUTION_LOG.md`,
-  `docs/agent/IMPLEMENTATION_CHECKLIST.md`
-- Verification: `pnpm --version` = `12.28.0`; `pnpm install --frozen-lockfile
-  --ignore-scripts` прошёл; проверены filters, scripts, env redaction и
-  отсутствие альтернативных lock-файлов.
+- Dependencies: `O-001`, `O-002`, `OPS-001` — выполнены
+- Changed files: `packages/contracts/package.json`,
+  `packages/contracts/tsconfig.json`,
+  `packages/contracts/src/{ids,tokens,room,commands,events,errors}.ts`,
+  `pnpm-lock.yaml`, `docs/agent/TASK_TRACKING.md`,
+  `docs/agent/TASK_EXECUTION_LOG.md`, `docs/agent/IMPLEMENTATION_CHECKLIST.md`
+- Verification: `pnpm --filter @voxa/contracts typecheck`; build; frozen install;
+  self-reference imports; UUIDv4 and 32-byte base64url credential checks.
 - Blockers: Node `20.20.0` локально ниже зафиксированного требования `>=22.12.0`;
-  install не заблокирован, но полноценная toolchain-проверка требует Node 22.12+.
+  package typecheck/build не заблокированы.
 
 ### Next task
 
-- Task ID: `O-003`
+- Task ID: `BE-001`
 - Status: `TODO`
-- Dependencies: `O-001`, `O-002`, `OPS-001` — выполнены
-- Scope: shared contracts package и wire schemas согласно checklist и
+- Dependencies: `OPS-001`, `O-003` — выполнены
+- Scope: API package, runtime skeleton и config validation согласно checklist и
   подтверждённым design-документам.
-- Перед началом: назначить owner, перевести `O-003` в `IN_PROGRESS`, записать
+- Перед началом: назначить owner, перевести `BE-001` в `IN_PROGRESS`, записать
   изменяемые файлы и команду проверки.
 
 ### Контекст для нового чата
 
-Новый чат продолжает работу с `O-003`, читая этот файл и
+Новый чат продолжает работу с `BE-001`, читая этот файл и
 `docs/agent/IMPLEMENTATION_CHECKLIST.md`. Архитектурные решения и допустимые
 границы изменений находятся в нормативных документах, на которые ссылается
 checklist; этот tracking file не добавляет новых решений.

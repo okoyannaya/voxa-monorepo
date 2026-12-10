@@ -1,0 +1,40 @@
+{
+  "name": "@voxa/contracts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "files": ["dist"],
+  "exports": {
+    "./ids": {
+      "types": "./src/ids.ts",
+      "import": "./dist/ids.js"
+    },
+    "./tokens": {
+      "types": "./src/tokens.ts",
+      "import": "./dist/tokens.js"
+    },
+    "./room": {
+      "types": "./src/room.ts",
+      "import": "./dist/room.js"
+    },
+    "./commands": {
+      "types": "./src/commands.ts",
+      "import": "./dist/commands.js"
+    },
+    "./events": {
+      "types": "./src/events.ts",
+      "import": "./dist/events.js"
+    },
+    "./errors": {
+      "types": "./src/errors.ts",
+      "import": "./dist/errors.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "5.8.3"
+  }
+}

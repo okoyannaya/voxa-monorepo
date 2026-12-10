@@ -181,7 +181,7 @@ historical findings не являются текущими implementation rules.
   Зависимости: O-001.
   Критерий: для каждой задачи есть status, owner, files, checks, blockers и next Task ID;
   текущий status хранится в `docs/agent/TASK_TRACKING.md`.
-- [ ] O-003 — создать shared contracts package и wire schemas.
+- [x] O-003 — создать shared contracts package и wire schemas.
   Зависимости: O-001, O-002.
   Критерий: IDs, tokens, room model, commands, events и nested errors описаны единообразно.
 - [ ] O-004 — создать contract fixtures и deterministic clocks.
