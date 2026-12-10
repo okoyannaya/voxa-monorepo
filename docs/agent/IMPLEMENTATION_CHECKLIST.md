@@ -288,7 +288,7 @@ historical findings не являются текущими implementation rules.
   Критерий: root install/typecheck/lint/build commands определены, в root
   package.json зафиксирован `packageManager: pnpm@12.28.0`, существует только
   pnpm lock-файл, apps/api, apps/web и packages/contracts обнаруживаются.
-- [ ] OPS-002 — создать render.yaml, env schema, health/readiness bindings.
+- [x] OPS-002 — создать render.yaml, env schema, health/readiness bindings.
   Зависимости: OPS-001, BE-001.
   Критерий: оба Render services используют repository root, secrets только в Render Environment.
 - [ ] OPS-003 — реализовать structured logging, redaction и observability.

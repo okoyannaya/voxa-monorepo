@@ -1,0 +1,60 @@
+services:
+  - type: web
+    name: voxa-web
+    runtime: static
+    rootDir: .
+    buildCommand: corepack pnpm install --frozen-lockfile && pnpm --filter web build
+    staticPublishPath: apps/web/dist
+    envVars:
+      - key: VITE_API_ORIGIN
+        sync: false
+      - key: VITE_WSS_ORIGIN
+        sync: false
+
+  - type: web
+    name: voxa-api
+    runtime: node
+    plan: free
+    rootDir: .
+    buildCommand: corepack pnpm install --frozen-lockfile && pnpm --filter api build
+    startCommand: pnpm --filter api start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_ORIGIN
+        sync: false
+      - key: PUBLIC_APP_URL
+        sync: false
+      - key: CF_REALTIME_SFU_APP_ID
+        sync: false
+      - key: CF_REALTIME_SFU_APP_SECRET
+        sync: false
+      - key: TURN_PROVIDER
+        value: cloudflare
+      - key: TURN_KEY_ID
+        sync: false
+      - key: TURN_KEY_API_TOKEN
+        sync: false
+      - key: ROOM_TOKEN_TTL
+        value: 300s
+      - key: RECONNECT_TOKEN_TTL
+        value: 1800s
+      - key: RECONNECT_GRACE_PERIOD_MS
+        value: "60000"
+      - key: BOOTSTRAP_RESERVATION_TTL_MS
+        value: "30000"
+      - key: MAX_ROOM_PARTICIPANTS
+        value: "4"
+      - key: MAX_ACTIVE_ROOMS
+        value: "2"
+      - key: MAX_ROOM_DURATION_MS
+        value: "7200000"
+      - key: MAX_MESSAGE_LENGTH
+        value: "1000"
+      - key: TURN_CREDENTIAL_TTL
+        value: 86400s
+      - key: RATE_LIMIT_CONFIG
+        sync: false
+      - key: LOG_LEVEL
+        value: info

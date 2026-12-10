@@ -1,12 +1,13 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import type { ApiConfig } from "./config/types.js";
+import { createReadiness, type ProviderConfigCheck } from "./ready.js";
 
 export interface HealthCounters {
   activeRooms: number;
   activeParticipants: number;
 }
 
-export type ProviderReadinessCheck = (config: ApiConfig) => boolean | Promise<boolean>;
+export type ProviderReadinessCheck = ProviderConfigCheck;
 
 export interface AppOptions {
   providerReadinessCheck?: ProviderReadinessCheck;
@@ -15,17 +16,10 @@ export interface AppOptions {
 
 export function buildApp(config: ApiConfig, options: AppOptions = {}): FastifyInstance {
   const app = Fastify({ logger: false });
-  const providerReadinessCheck = options.providerReadinessCheck ?? (() => false);
   const getHealthCounters = options.getHealthCounters ?? (() => ({ activeRooms: 0, activeParticipants: 0 }));
-  let providerReady = false;
+  const readiness = createReadiness(config, options.providerReadinessCheck);
 
-  app.addHook("onReady", async () => {
-    try {
-      providerReady = await providerReadinessCheck(config);
-    } catch {
-      providerReady = false;
-    }
-  });
+  app.addHook("onReady", readiness.initialize);
 
   app.get("/api/health", async () => {
     const counters = getHealthCounters();
@@ -40,8 +34,9 @@ export function buildApp(config: ApiConfig, options: AppOptions = {}): FastifyIn
   });
 
   app.get("/api/ready", async (_request, reply) => {
-    const status = providerReady ? "ready" : "not_ready";
-    reply.code(providerReady ? 200 : 503);
+    const ready = readiness.isReady();
+    const status = ready ? "ready" : "not_ready";
+    reply.code(ready ? 200 : 503);
     return { status, service: "signaling" };
   });
 

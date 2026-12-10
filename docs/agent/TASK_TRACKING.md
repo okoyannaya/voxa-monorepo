@@ -58,7 +58,7 @@
 | FE-006 | TODO | — | BE-012, BE-013, FE-005 | — | — | — | — |
 | FE-007 | TODO | — | BE-014, BE-015, FE-003, FE-004 | — | — | — | — |
 | OPS-001 | DONE | Codex (current chat) | O-001, O-002 | `package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `tsconfig.base.json`, `README.md`, `.gitignore`, `.env.example`, `docs/agent/TASK_TRACKING.md`, `docs/agent/TASK_EXECUTION_LOG.md`, `docs/agent/IMPLEMENTATION_CHECKLIST.md` | `pnpm --version`; `pnpm install --frozen-lockfile --ignore-scripts`; manifest/filter/script/lockfile/env checks | Node 20.20.0 locally; required Node is >=22.12.0 | O-003 |
-| OPS-002 | TODO | — | OPS-001, BE-001 | — | — | — | — |
+| OPS-002 | DONE | Codex (current chat) | OPS-001, BE-001 | `render.yaml`, `apps/api/src/ready.ts`, `apps/api/src/config/{env,types}.ts`, `apps/api/src/app.ts`, `.env.example`, `docs/agent/TASK_TRACKING.md`, `docs/agent/TASK_EXECUTION_LOG.md`, `docs/agent/IMPLEMENTATION_CHECKLIST.md` | YAML parse/schema check; Node 26.13.1 API typecheck/build; readiness `503/200`; Render PORT binding; secret/value policy check | none | FE-001 |
 | OPS-003 | TODO | — | BE-001, BE-006, FE-001 | — | — | — | — |
 | OPS-004 | TODO | — | BE-007, BE-009, OPS-002 | — | — | — | — |
 | OPS-005 | TODO | — | OPS-001, O-004 | — | — | — | — |
@@ -68,30 +68,30 @@
 
 ### Last completed task
 
-- Task ID: `BE-001`
+- Task ID: `OPS-002`
 - Status: `DONE`
 - Owner: `Codex (current chat)`
-- Dependencies: `OPS-001`, `O-003` — выполнены
-- Changed files: `apps/api/package.json`, `apps/api/tsconfig.json`,
-  `apps/api/src/config/{env,types}.ts`, `apps/api/src/app.ts`,
-  `apps/api/src/server.ts`, `pnpm-lock.yaml`, tracking/execution files.
-- Verification: Node `26.13.1`; typecheck/build; invalid-env rejection; safe
-  redaction; health/readiness `200/503`; Render `PORT` binding; no mutation route.
+- Dependencies: `OPS-001`, `BE-001` — выполнены
+- Changed files: `render.yaml`, `apps/api/src/ready.ts`,
+  `apps/api/src/config/{env,types}.ts`, `apps/api/src/app.ts`, `.env.example`,
+  tracking/execution files.
+- Verification: YAML parse/schema; Node `26.13.1` typecheck/build; readiness
+  `503/200`; Render `PORT` binding; secret/value policy check.
 - Blockers: none
 
 ### Next task
 
-- Task ID: `OPS-002`
+- Task ID: `FE-001`
 - Status: `TODO`
-- Dependencies: `OPS-001`, `BE-001` — выполнены
-- Scope: `render.yaml`, environment schema, health/readiness bindings согласно
-  checklist и подтверждённым design-документам.
-- Перед началом: назначить owner, перевести `OPS-002` в `IN_PROGRESS`, записать
+- Dependencies: `OPS-001`, `O-003` — выполнены
+- Scope: web package, Vite shell и маршруты согласно checklist и
+  подтверждённым design-документам.
+- Перед началом: назначить owner, перевести `FE-001` в `IN_PROGRESS`, записать
   изменяемые файлы и команду проверки.
 
 ### Контекст для нового чата
 
-Новый чат продолжает работу с `OPS-002`, читая этот файл и
+Новый чат продолжает работу с `FE-001`, читая этот файл и
 `docs/agent/IMPLEMENTATION_CHECKLIST.md`. Архитектурные решения и допустимые
 границы изменений находятся в нормативных документах, на которые ссылается
 checklist; этот tracking file не добавляет новых решений.

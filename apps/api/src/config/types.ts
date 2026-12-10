@@ -1,5 +1,6 @@
 export type NodeEnvironment = "development" | "test" | "production";
 export type LogLevel = "fatal" | "error" | "warn" | "info" | "debug" | "trace";
+export type TurnProvider = "cloudflare";
 
 export interface RateLimitRule {
   capacity: number;
@@ -46,6 +47,7 @@ export interface ApiConfig {
   publicAppUrl: string;
   cfRealtimeSfuAppId: string;
   cfRealtimeSfuAppSecret: string;
+  turnProvider: TurnProvider;
   turnKeyId: string;
   turnKeyApiToken: string;
   roomTokenTtlSeconds: number;

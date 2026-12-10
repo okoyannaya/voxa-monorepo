@@ -6,6 +6,7 @@ import {
   type RateLimitConfig,
   type RateLimitRule,
   type SafeConfigSummary,
+  type TurnProvider,
 } from "./types.js";
 
 const FIXED_SECONDS = {
@@ -137,6 +138,14 @@ function logLevel(env: NodeJS.ProcessEnv): LogLevel {
   return value as LogLevel;
 }
 
+function turnProvider(env: NodeJS.ProcessEnv): TurnProvider {
+  const value = env.TURN_PROVIDER?.trim() || "cloudflare";
+  if (value !== "cloudflare") {
+    fail("TURN_PROVIDER", "expected cloudflare");
+  }
+  return value;
+}
+
 function url(env: NodeJS.ProcessEnv, variable: string, environment: NodeEnvironment): string {
   const value = requiredString(env, variable);
   let parsed: URL;
@@ -227,6 +236,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     publicAppUrl: url(env, "PUBLIC_APP_URL", environment),
     cfRealtimeSfuAppId: requiredString(env, "CF_REALTIME_SFU_APP_ID"),
     cfRealtimeSfuAppSecret: requiredString(env, "CF_REALTIME_SFU_APP_SECRET"),
+    turnProvider: turnProvider(env),
     turnKeyId: requiredString(env, "TURN_KEY_ID"),
     turnKeyApiToken: requiredString(env, "TURN_KEY_API_TOKEN"),
     roomTokenTtlSeconds,
