@@ -7,6 +7,7 @@ import { serializeError } from "../errors/serialize.js";
 import type { RoomStore } from "../rooms/store.js";
 import { ConnectionManager, type SocketIdentity } from "./connection-manager.js";
 import { EventPublisher } from "./event-publisher.js";
+import type { HeartbeatService } from "../rooms/heartbeat-service.js";
 
 const CANONICAL_TYPES = new Set([
   "room:leave", "room:heartbeat", "room:end-request", "host:transfer-request",
@@ -65,6 +66,7 @@ export class CommandDispatcher {
     private readonly rooms: RoomStore,
     private readonly connections: ConnectionManager,
     private readonly publisher: EventPublisher,
+    private readonly heartbeat?: HeartbeatService,
   ) {}
 
   async #serialize(roomId: RoomId, work: () => Promise<void>): Promise<void> {
@@ -97,17 +99,20 @@ export class CommandDispatcher {
         const applied = await this.rooms.applyCommand(command, identity.generation);
         await this.publisher.ack(socket, applied.ack, !applied.duplicate);
         if (!applied.duplicate) await this.publisher.broadcast(applied.broadcasts);
+        if (!applied.duplicate && command.type === "room:heartbeat") {
+          this.heartbeat?.beat(socket, identity);
+        }
         if (!applied.duplicate && command.type === "room:leave") {
+          this.heartbeat?.stop(socket);
           await this.connections.close(socket, this.rooms);
           socket.close(1000, "Left room");
         }
-        if (!applied.duplicate && command.type === "room:end-request") {
-          for (const member of this.connections.socketsForRoom(identity.roomId)) {
-            await this.connections.close(member, this.rooms);
-            member.close(1000, "Room ended");
-          }
+        if (!applied.duplicate &&
+            (command.type === "room:end-request" || command.type === "room:leave")) {
+          await this.rooms.completeClose(identity.roomId);
         }
       } catch (error) {
+        await this.rooms.completeClose(identity.roomId);
         let version = { roomRevision: 0, eventSequence: 0 };
         try {
           version = await this.rooms.allocateEvent(identity.roomId);

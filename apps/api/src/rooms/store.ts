@@ -15,6 +15,7 @@ import type {
   RoomSnapshot,
   ReservationKind,
   ScreenShareLease,
+  TrackState,
 } from "@voxa/contracts/room";
 import type { InviteCredential, ParticipantToken, ReconnectToken } from "@voxa/contracts/tokens";
 import { generateEventId, generateMessageId, type CommandId } from "@voxa/contracts/ids";
@@ -42,6 +43,7 @@ interface RoomAggregate {
   hostParticipantId: ParticipantId;
   needsHostElection: boolean;
   participants: Map<ParticipantId, ParticipantRecord>;
+  expiredParticipants: Set<ParticipantId>;
   reservations: Map<ReservationId, ProvisionalReservation>;
   screenShareLease: ScreenShareLease | null;
   chatMessages: ChatMessage[];
@@ -63,6 +65,15 @@ export interface RoomStoreOptions {
   now?: () => number;
   maxActiveRooms?: number;
   maxRoomDurationMs?: number;
+}
+
+export interface RoomCloseNotice {
+  roomId: RoomId;
+  reason: RoomCloseReason;
+  event: EventEnvelope<"room:ended"> | null;
+  deferred: boolean;
+  tracks: TrackState[];
+  screenShareLease: ScreenShareLease | null;
 }
 
 const RECONNECT_GRACE_PERIOD_MS = 60_000;
@@ -129,6 +140,13 @@ function positiveInteger(value: number, name: string): void {
 export class RoomStore {
   readonly #rooms = new Map<RoomId, RoomAggregate>();
   readonly #tails = new Map<RoomId, Promise<void>>();
+  readonly #pendingClose = new Map<RoomId, RoomCloseNotice>();
+  readonly #closeJobs = new Map<RoomId, Promise<void>>();
+  readonly #pendingEvents = new Map<RoomId, EventEnvelope[]>();
+  readonly #pendingTrackCleanup = new Map<RoomId, TrackState[]>();
+  #onClosing: ((notice: RoomCloseNotice) => Promise<void>) | undefined;
+  #onLifecycleEvents: ((events: EventEnvelope[]) => Promise<void>) | undefined;
+  #onTracksRemoved: ((tracks: TrackState[]) => Promise<void>) | undefined;
   readonly #tokens: TokenStore;
   readonly #reservations: ReservationService;
   readonly #now: () => number;
@@ -146,18 +164,49 @@ export class RoomStore {
     positiveInteger(this.#maxRoomDurationMs, "maxRoomDurationMs");
   }
 
+  setLifecycleHandlers(handlers: {
+    onClosing?: (notice: RoomCloseNotice) => Promise<void>;
+    onEvents?: (events: EventEnvelope[]) => Promise<void>;
+    onTracksRemoved?: (tracks: TrackState[]) => Promise<void>;
+  }): void {
+    this.#onClosing = handlers.onClosing;
+    this.#onLifecycleEvents = handlers.onEvents;
+    this.#onTracksRemoved = handlers.onTracksRemoved;
+  }
+
   async #atomic<T>(roomId: RoomId, work: () => T | Promise<T>): Promise<T> {
     const previous = this.#tails.get(roomId) ?? Promise.resolve();
     let release!: () => void;
     const tail = new Promise<void>((resolve) => { release = resolve; });
     this.#tails.set(roomId, tail);
     await previous;
+    let result!: T;
+    let failure: unknown;
     try {
-      return await work();
+      result = await work();
+    } catch (error) {
+      failure = error;
     } finally {
       release();
       if (this.#tails.get(roomId) === tail) this.#tails.delete(roomId);
     }
+    const events = this.#pendingEvents.get(roomId);
+    if (events) {
+      this.#pendingEvents.delete(roomId);
+      try { await this.#onLifecycleEvents?.(events); }
+      catch { console.error("Room lifecycle event publication failed"); }
+    }
+    const tracks = this.#pendingTrackCleanup.get(roomId);
+    if (tracks) {
+      this.#pendingTrackCleanup.delete(roomId);
+      try { await this.#onTracksRemoved?.(tracks); }
+      catch { console.error("Participant provider cleanup failed"); }
+    }
+    if (!this.#closeJobs.has(roomId) && this.#pendingClose.get(roomId)?.deferred === false) {
+      await this.completeClose(roomId);
+    }
+    if (failure !== undefined) throw failure;
+    return result;
   }
 
   #touch(room: RoomAggregate): void {
@@ -216,14 +265,32 @@ export class RoomStore {
     room.graceTimers.delete(id);
   }
 
-  #closeInLock(room: RoomAggregate, _reason: RoomCloseReason): void {
+  #beginCloseInLock(
+    room: RoomAggregate, reason: RoomCloseReason, deferred = false,
+    removedTracks: TrackState[] = [], alreadyTouched = false,
+  ): void {
     if (room.status !== "active") return;
     room.status = "ending";
+    if (!alreadyTouched) this.#touch(room);
+    const event = deferred ? null : this.#lifecycleEvent(room, "room:ended", { reason }) as EventEnvelope<"room:ended">;
+    this.#pendingClose.set(room.roomId, {
+      roomId: room.roomId,
+      reason,
+      event,
+      deferred,
+      tracks: Array.from(room.participants.values()).flatMap((participant) =>
+        participant.publishedTracks.map((track) => ({ ...track }))).concat(removedTracks),
+      screenShareLease: room.screenShareLease && { ...room.screenShareLease },
+    });
+  }
+
+  #finishCloseInLock(room: RoomAggregate): void {
     for (const id of room.reservationTimers.keys()) this.#clearReservationTimer(room, id);
     for (const id of room.graceTimers.keys()) this.#clearGraceTimer(room, id);
     if (room.deadlineTimer) clearTimeout(room.deadlineTimer);
     room.reservations.clear();
     room.participants.clear();
+    room.expiredParticipants.clear();
     room.screenShareLease = null;
     room.chatMessages.length = 0;
     room.chatDedupe.clear();
@@ -231,6 +298,20 @@ export class RoomStore {
     this.#tokens.revokeRoom(room.roomId);
     room.status = "ended";
     this.#rooms.delete(room.roomId);
+  }
+
+  #lifecycleEvent(room: RoomAggregate, type: EventType, payload: EventEnvelope["payload"]): EventEnvelope {
+    return {
+      eventId: generateEventId(), eventSequence: ++room.eventSequence,
+      roomRevision: room.roomRevision, type, roomId: room.roomId,
+      createdAt: new Date(this.#now()).toISOString(), payload,
+    };
+  }
+
+  #queueEvent(room: RoomAggregate, type: EventType, payload: EventEnvelope["payload"]): void {
+    const events = this.#pendingEvents.get(room.roomId) ?? [];
+    events.push(this.#lifecycleEvent(room, type, payload));
+    this.#pendingEvents.set(room.roomId, events);
   }
 
   #electHostIfNeeded(room: RoomAggregate): void {
@@ -243,9 +324,13 @@ export class RoomStore {
     room.needsHostElection = false;
   }
 
-  #removeParticipant(room: RoomAggregate, participantId: ParticipantId): void {
+  #removeParticipant(
+    room: RoomAggregate, participantId: ParticipantId,
+    lifecycle = false, deferClose = false, expiredGrace = false,
+  ): void {
     const participant = room.participants.get(participantId);
     if (!participant) return;
+    const removedTracks = participant.publishedTracks.map((track) => ({ ...track }));
     for (const reservation of room.reservations.values()) {
       if (reservation.participantId !== participantId) continue;
       reservation.state = "cancelled";
@@ -255,11 +340,26 @@ export class RoomStore {
     this.#clearGraceTimer(room, participantId);
     transitionParticipant(participant, "left", this.#now());
     room.participants.delete(participantId);
+    if (room.screenShareLease?.participantId === participantId) room.screenShareLease = null;
+    if (expiredGrace) room.expiredParticipants.add(participantId);
     this.#tokens.revokeParticipant(room.roomId, participantId);
     if (participantId === room.hostParticipantId) room.needsHostElection = true;
+    const previousHost = room.hostParticipantId;
     this.#electHostIfNeeded(room);
     this.#touch(room);
-    if (room.participants.size === 0) this.#closeInLock(room, "last_participant_left");
+    if (lifecycle) {
+      this.#queueEvent(room, "participant:left", { participantId, state: "left" });
+      if (room.participants.size > 0 && room.hostParticipantId !== previousHost) {
+        this.#queueEvent(room, "host:changed", { hostParticipantId: room.hostParticipantId });
+      }
+    }
+    if (room.participants.size === 0) {
+      this.#beginCloseInLock(room, "last_participant_left", deferClose, removedTracks, true);
+    } else if (removedTracks.length > 0) {
+      const pending = this.#pendingTrackCleanup.get(room.roomId) ?? [];
+      pending.push(...removedTracks);
+      this.#pendingTrackCleanup.set(room.roomId, pending);
+    }
   }
 
   #expireReservationInLock(room: RoomAggregate, reservation: ProvisionalReservation): void {
@@ -269,24 +369,29 @@ export class RoomStore {
     this.#clearReservationTimer(room, reservation.reservationId);
     const participant = room.participants.get(reservation.participantId);
     if (participant && participant.connectionGeneration === reservation.expectedConnectionGeneration) {
+      if (reservation.kind === "reconnect" && participant.state === "temporarily_disconnected") {
+        this.#tokens.expireParticipantBootstrap(room.roomId, participant.participantId,
+          reservation.expectedConnectionGeneration);
+        return;
+      }
       this.#removeParticipant(room, participant.participantId);
     }
   }
 
   #expireDueInLock(room: RoomAggregate): void {
     if (this.#now() >= Date.parse(room.maxDurationDeadline)) {
-      this.#closeInLock(room, "max_duration");
+      this.#beginCloseInLock(room, "max_duration");
       return;
     }
     for (const reservation of room.reservations.values()) {
       this.#expireReservationInLock(room, reservation);
-      if (!this.#rooms.has(room.roomId)) return;
+      if (room.status !== "active") return;
     }
     for (const participant of room.participants.values()) {
       if (participant.state === "temporarily_disconnected" && participant.disconnectedAt !== null &&
           this.#now() - participant.disconnectedAt >= this.#gracePeriodMs) {
-        this.#removeParticipant(room, participant.participantId);
-        if (!this.#rooms.has(room.roomId)) return;
+        this.#removeParticipant(room, participant.participantId, true, false, true);
+        if (room.status !== "active") return;
       }
     }
   }
@@ -317,6 +422,7 @@ export class RoomStore {
         hostParticipantId: participantId,
         needsHostElection: false,
         participants: new Map([[participantId, participant]]),
+        expiredParticipants: new Set(),
         reservations: new Map([[reservation.reservationId, reservation]]),
         screenShareLease: null,
         chatMessages: [],
@@ -385,7 +491,10 @@ export class RoomStore {
       this.#expireDueInLock(room);
       this.#activeRoom(roomId);
       const participant = room.participants.get(participantId);
-      if (!participant) throw new ApiError("PARTICIPANT_NOT_FOUND");
+      if (!participant) {
+        throw new ApiError(room.expiredParticipants.has(participantId)
+          ? "RECONNECT_EXPIRED" : "PARTICIPANT_NOT_FOUND");
+      }
       if (participant.state !== "temporarily_disconnected") throw new ApiError("TOKEN_REPLAYED");
       if (Array.from(room.reservations.values()).some((item) => item.participantId === participantId)) {
         throw new ApiError("ALREADY_BOOTSTRAPPED");
@@ -605,20 +714,19 @@ export class RoomStore {
         }
         case "room:leave": {
           const previousHost = room.hostParticipantId;
-          this.#removeParticipant(room, participant.participantId);
+          this.#removeParticipant(room, participant.participantId, false, true);
           events.push({ type: "participant:left", payload: { participantId: participant.participantId, state: "left" } });
-          if (this.#rooms.has(room.roomId) && room.hostParticipantId !== previousHost) {
+          if (room.status === "active" && room.hostParticipantId !== previousHost) {
             events.push({ type: "host:changed", payload: { hostParticipantId: room.hostParticipantId } });
           }
-          if (!this.#rooms.has(room.roomId)) {
+          if (room.status === "ending") {
             events.push({ type: "room:ended", payload: { reason: "last_participant_left" } });
           }
           break;
         }
         case "room:end-request":
           if (room.hostParticipantId !== participant.participantId) throw new ApiError("NOT_HOST");
-          this.#touch(room);
-          this.#closeInLock(room, "host_end");
+          this.#beginCloseInLock(room, "host_end", true);
           events.push({ type: "room:ended", payload: { reason: "host_end" } });
           break;
         default:
@@ -652,15 +760,25 @@ export class RoomStore {
       if (participant.state !== "connected") throw new ApiError("INVALID_REQUEST");
       this.#tokens.markDisconnected(roomId, participantId, generation);
       transitionParticipant(participant, "temporarily_disconnected", this.#now());
+      if (room.screenShareLease?.participantId === participantId &&
+          room.screenShareLease.connectionGeneration === generation) {
+        room.screenShareLease = null;
+      }
       this.#scheduleGrace(room, participant);
       this.#touch(room);
+      this.#queueEvent(room, "participant:updated", {
+        participantId: participant.participantId, displayName: participant.displayName,
+        role: participant.role, state: participant.state, joinedAt: participant.joinedAt,
+        connectionGeneration: participant.connectionGeneration,
+        publishedTracks: participant.publishedTracks.map((track) => ({ ...track })),
+      });
     });
   }
 
   async leaveParticipant(roomId: RoomId, participantId: ParticipantId): Promise<void> {
     return this.#atomic(roomId, () => {
       const room = this.#activeRoom(roomId);
-      this.#removeParticipant(room, participantId);
+      this.#removeParticipant(room, participantId, true);
     });
   }
 
@@ -691,10 +809,32 @@ export class RoomStore {
     if (!CLOSE_REASONS.has(reason)) throw new ApiError("INVALID_REQUEST");
     return this.#atomic(roomId, () => {
       const room = this.#rooms.get(roomId);
-      if (!room) return false;
-      this.#closeInLock(room, reason);
+      if (!room || room.status !== "active") return false;
+      this.#beginCloseInLock(room, reason);
       return true;
     });
+  }
+
+  async completeClose(roomId: RoomId): Promise<void> {
+    const notice = this.#pendingClose.get(roomId);
+    if (!notice) return;
+    const current = this.#closeJobs.get(roomId);
+    if (current) return current;
+    const job = (async () => {
+      try {
+        await this.#onClosing?.(notice);
+      } catch {
+        console.error("Room close cleanup failed");
+      } finally {
+        await this.#atomic(roomId, () => {
+          const room = this.#rooms.get(roomId);
+          if (room?.status === "ending") this.#finishCloseInLock(room);
+          this.#pendingClose.delete(roomId);
+        });
+      }
+    })();
+    this.#closeJobs.set(roomId, job);
+    try { await job; } finally { this.#closeJobs.delete(roomId); }
   }
 
   async getRoom(roomId: RoomId): Promise<RoomView> {
@@ -719,5 +859,21 @@ export class RoomStore {
         })),
       };
     });
+  }
+
+  roomIds(): RoomId[] {
+    return [...this.#rooms.keys()];
+  }
+
+  isActive(roomId: RoomId): boolean {
+    return this.#rooms.get(roomId)?.status === "active";
+  }
+
+  activeTimerCount(): number {
+    let count = 0;
+    for (const room of this.#rooms.values()) {
+      count += room.reservationTimers.size + room.graceTimers.size + Number(room.deadlineTimer !== null);
+    }
+    return count;
   }
 }

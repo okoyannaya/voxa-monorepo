@@ -53,6 +53,11 @@ export class ConnectionManager {
     return sockets;
   }
 
+  allSocketsForRoom(roomId: RoomId): WebSocket[] {
+    return Array.from(this.#connections, ([socket, connection]) =>
+      connection.roomId === roomId ? socket : null).filter((socket): socket is WebSocket => socket !== null);
+  }
+
   matchesHeaderToken(socket: WebSocket, token: unknown): boolean {
     const connection = this.#connections.get(socket);
     if (!connection) return false;

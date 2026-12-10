@@ -11,7 +11,7 @@
 +BE-005 — WSS server и bootstrap gate  
 +BE-006 — Command dispatcher, events и snapshots  
 +O-004 — Contract fixtures и deterministic clocks  
-BE-007 — Heartbeat, disconnect и closeRoom  
++BE-007 — Heartbeat, disconnect и closeRoom  
 BE-008 — SFU interface и fake provider  
 BE-009 — Cloudflare Connection API adapter  
 BE-010 — TURN и ICE server filtering  

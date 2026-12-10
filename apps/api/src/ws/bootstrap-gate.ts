@@ -7,6 +7,7 @@ import { serializeError } from "../errors/serialize.js";
 import type { RoomStore } from "../rooms/store.js";
 import { ConnectionManager, type SocketIdentity } from "./connection-manager.js";
 import { EventPublisher } from "./event-publisher.js";
+import type { HeartbeatService } from "../rooms/heartbeat-service.js";
 
 export interface BootstrapGateOptions {
   rooms: RoomStore;
@@ -14,6 +15,7 @@ export interface BootstrapGateOptions {
   publisher: EventPublisher;
   getMediaBootstrap?: (identity: SocketIdentity) => Promise<MediaBootstrapPayload>;
   onCommand?: (socket: WebSocket, command: CommandEnvelope, identity: SocketIdentity) => Promise<void>;
+  heartbeat?: HeartbeatService;
 }
 
 function parseMessage(data: RawData): Record<string, unknown> {
@@ -33,6 +35,7 @@ export class BootstrapGate {
   readonly #publisher: EventPublisher;
   readonly #getMediaBootstrap?: BootstrapGateOptions["getMediaBootstrap"];
   readonly #onCommand?: BootstrapGateOptions["onCommand"];
+  readonly #heartbeat?: HeartbeatService;
 
   constructor(options: BootstrapGateOptions) {
     this.#rooms = options.rooms;
@@ -40,6 +43,7 @@ export class BootstrapGate {
     this.#publisher = options.publisher;
     this.#getMediaBootstrap = options.getMediaBootstrap;
     this.#onCommand = options.onCommand;
+    this.#heartbeat = options.heartbeat;
   }
 
   async #sendError(socket: WebSocket, roomId: RoomId, error: unknown, commandId?: CommandId): Promise<void> {
@@ -115,6 +119,7 @@ export class BootstrapGate {
         return;
       }
       await this.#publisher.completeCutover(socket, completion, media, commandId);
+      this.#heartbeat?.start(socket, connection);
     } catch (error) {
       this.#publisher.abortCutover(socket);
       await this.#sendError(socket, connection.roomId, error, commandId);

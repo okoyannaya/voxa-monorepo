@@ -139,11 +139,14 @@ test("upgrade rejects wrong origin, generation and room binding", async () => {
   const network = await fixture();
   try {
     const admission = await network.rooms.createRoom("Host", 2);
+    const otherRoom = await network.rooms.createRoom("Other host", 2);
     assert.match(await rejected(network.url(admission.roomId, admission.participantId),
       admission.participantToken, "https://evil.example"), /403/);
     assert.match(await rejected(network.url(admission.roomId, admission.participantId, 1),
       admission.participantToken), /401/);
     assert.match(await rejected(network.url(generateRoomId(), admission.participantId),
+      admission.participantToken), /404/);
+    assert.match(await rejected(network.url(otherRoom.roomId, admission.participantId),
       admission.participantToken), /401/);
     assert.equal((await network.rooms.getRoom(admission.roomId)).occupancy.joining, 1);
   } finally {

@@ -10,12 +10,17 @@ import { ConnectionManager, type SocketIdentity } from "./connection-manager.js"
 import { EventPublisher } from "./event-publisher.js";
 import { CommandDispatcher } from "./command-dispatcher.js";
 import { SnapshotService } from "../rooms/snapshot-service.js";
+import { HeartbeatService } from "../rooms/heartbeat-service.js";
+import { RoomCloseService, type ProviderCleanup } from "../rooms/room-close-service.js";
 
 export interface SocketServerOptions {
   appOrigin: string;
   rooms: RoomStore;
   tokens: TokenStore;
   getMediaBootstrap?: (identity: SocketIdentity) => Promise<MediaBootstrapPayload>;
+  providerCleanup?: ProviderCleanup;
+  now?: () => number;
+  heartbeatTimeoutMs?: number;
 }
 
 function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404): void {
@@ -60,11 +65,16 @@ function validOrigin(request: IncomingMessage, appOrigin: string): boolean {
 export function attachSocketServer(server: HttpServer, options: SocketServerOptions): WebSocketServer {
   const connections = new ConnectionManager();
   const publisher = new EventPublisher(connections, new SnapshotService(options.rooms));
-  const dispatcher = new CommandDispatcher(options.rooms, connections, publisher);
+  const heartbeat = new HeartbeatService(
+    options.rooms, connections, options.now, options.heartbeatTimeoutMs,
+  );
+  new RoomCloseService(options.rooms, connections, publisher, heartbeat, options.providerCleanup);
+  const dispatcher = new CommandDispatcher(options.rooms, connections, publisher, heartbeat);
   const gate = new BootstrapGate({
     rooms: options.rooms,
     connections,
     publisher,
+    heartbeat,
     getMediaBootstrap: options.getMediaBootstrap,
     onCommand: (socket, command, identity) => dispatcher.handle(socket, command, identity),
   });
@@ -95,6 +105,10 @@ export function attachSocketServer(server: HttpServer, options: SocketServerOpti
       rejectUpgrade(socket, 400);
       return;
     }
+    if (!options.rooms.isActive(identity.roomId)) {
+      rejectUpgrade(socket, 404);
+      return;
+    }
     const token = requestToken(request);
     if (!token) {
       rejectUpgrade(socket, 401);
@@ -121,7 +135,10 @@ export function attachSocketServer(server: HttpServer, options: SocketServerOpti
     client.on("message", (data) => {
       connections.enqueue(client, () => gate.handle(client, data));
     });
-    client.on("close", () => { void connections.close(client, options.rooms); });
+    client.on("close", () => {
+      heartbeat.stop(client);
+      void connections.close(client, options.rooms);
+    });
   });
   return wsServer;
 }

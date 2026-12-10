@@ -202,7 +202,7 @@ export class TokenStore {
     if (record.participantId !== participantId) throw new ApiError("INVALID_TOKEN");
     const current = this.#rooms.get(roomId)?.participants.get(participantId);
     if (!current || record.generation !== generation || current.generation !== generation ||
-        current.participantHash !== record.hash || current.disconnectedAt !== null) {
+        current.participantHash !== record.hash) {
       throw new ApiError("TOKEN_REPLAYED");
     }
   }
@@ -236,9 +236,17 @@ export class TokenStore {
     if (!Number.isSafeInteger(current.generation + 1)) throw new RangeError("Generation overflow");
     // No await occurs between validation, invalidation and issuance.
     const rotated = this.#issueSession(room, roomId, participantId, current.generation + 1);
+    room.participants.get(participantId)!.disconnectedAt = current.disconnectedAt;
     this.#byHash.get(current.participantHash)!.used = true;
     record.used = true;
     return rotated;
+  }
+
+  expireParticipantBootstrap(roomId: RoomId, participantId: ParticipantId, generation: number): void {
+    const current = this.#rooms.get(roomId)?.participants.get(participantId);
+    if (!current || current.generation !== generation) return;
+    const token = this.#byHash.get(current.participantHash);
+    if (token) token.used = true;
   }
 
   revokeParticipant(roomId: RoomId, participantId: ParticipantId): void {

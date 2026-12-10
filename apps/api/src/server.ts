@@ -7,11 +7,13 @@ import { RoomStore } from "./rooms/store.js";
 import { TokenStore } from "./tokens/store.js";
 import { attachSocketServer } from "./ws/socket-server.js";
 import type { SocketIdentity } from "./ws/connection-manager.js";
+import type { ProviderCleanup } from "./rooms/room-close-service.js";
 
 export interface ServerOptions {
   env?: NodeJS.ProcessEnv;
   getHealthCounters?: () => HealthCounters;
   getMediaBootstrap?: (identity: SocketIdentity) => Promise<MediaBootstrapPayload>;
+  providerCleanup?: ProviderCleanup;
 }
 
 export interface RunningServer {
@@ -34,6 +36,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     rooms,
     tokens,
     getMediaBootstrap: options.getMediaBootstrap,
+    providerCleanup: options.providerCleanup,
   });
 
   await app.listen({ host: "0.0.0.0", port: config.port });
@@ -42,6 +45,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     app,
     wsServer,
     close: async () => {
+      for (const roomId of rooms.roomIds()) await rooms.closeRoom(roomId, "shutdown");
       for (const client of wsServer.clients) {
         client.close(1001, "Server shutting down");
       }
