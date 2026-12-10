@@ -1,0 +1,488 @@
+import {
+  generateParticipantId,
+  generateRoomId,
+  type ParticipantId,
+  type ReservationId,
+  type RoomId,
+} from "@voxa/contracts/ids";
+import type {
+  ParticipantCapacity,
+  ParticipantRole,
+  ProvisionalReservation,
+  ChatMessage,
+  RoomCloseReason,
+  RoomStatus,
+  ScreenShareLease,
+} from "@voxa/contracts/room";
+import type { InviteCredential, ParticipantToken, ReconnectToken } from "@voxa/contracts/tokens";
+import { ApiError } from "../errors/api-error.js";
+import {
+  createParticipant,
+  electConnectedHost,
+  normalizeDisplayName,
+  occupancy,
+  transitionParticipant,
+  type Occupancy,
+  type ParticipantRecord,
+} from "../participants/state.js";
+import { TokenStore, type IssuedSession } from "../tokens/store.js";
+import { ReservationService } from "./reservations.js";
+
+type Timer = ReturnType<typeof setTimeout>;
+
+interface RoomAggregate {
+  roomId: RoomId;
+  status: RoomStatus;
+  maxParticipants: ParticipantCapacity;
+  hostParticipantId: ParticipantId;
+  needsHostElection: boolean;
+  participants: Map<ParticipantId, ParticipantRecord>;
+  reservations: Map<ReservationId, ProvisionalReservation>;
+  screenShareLease: ScreenShareLease | null;
+  chatMessages: ChatMessage[];
+  chatDedupe: Map<string, string>;
+  reservationTimers: Map<ReservationId, Timer>;
+  graceTimers: Map<ParticipantId, Timer>;
+  deadlineTimer: Timer | null;
+  roomRevision: number;
+  eventSequence: number;
+  createdAt: string;
+  lastActivityAt: string;
+  maxDurationDeadline: string;
+}
+
+export interface RoomStoreOptions {
+  tokens?: TokenStore;
+  reservations?: ReservationService;
+  now?: () => number;
+  maxActiveRooms?: number;
+  maxRoomDurationMs?: number;
+}
+
+const RECONNECT_GRACE_PERIOD_MS = 60_000;
+const CLOSE_REASONS = new Set<RoomCloseReason>([
+  "host_end", "last_participant_left", "max_duration", "shutdown", "provider_failure",
+]);
+
+export interface AdmissionResult {
+  roomId: RoomId;
+  participantId: ParticipantId;
+  role: ParticipantRole;
+  reservationId: ReservationId;
+  reservationExpiresAt: string;
+  participantToken: ParticipantToken;
+  reconnectToken: ReconnectToken;
+  participantTokenExpiresAt: string;
+  reconnectTokenExpiresAt: string;
+  connectionGeneration: number;
+}
+
+export interface CreatedRoom extends AdmissionResult {
+  inviteCredential: InviteCredential;
+  inviteExpiresAt: string;
+}
+
+export interface RoomView {
+  roomId: RoomId;
+  status: RoomStatus;
+  maxParticipants: ParticipantCapacity;
+  hostParticipantId: ParticipantId;
+  roomRevision: number;
+  eventSequence: number;
+  occupancy: Occupancy;
+  participants: Array<Pick<ParticipantRecord, "participantId" | "displayName" | "role" | "state" | "connectionGeneration">>;
+}
+
+function capacity(value: number): asserts value is ParticipantCapacity {
+  if (value !== 2 && value !== 3 && value !== 4) throw new ApiError("INVALID_REQUEST");
+}
+
+function positiveInteger(value: number, name: string): void {
+  if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`${name} must be a positive integer`);
+}
+
+/** A process-local room aggregate. All mutations of an existing room share one queue. */
+export class RoomStore {
+  readonly #rooms = new Map<RoomId, RoomAggregate>();
+  readonly #tails = new Map<RoomId, Promise<void>>();
+  readonly #tokens: TokenStore;
+  readonly #reservations: ReservationService;
+  readonly #now: () => number;
+  readonly #maxActiveRooms: number;
+  readonly #maxRoomDurationMs: number;
+  readonly #gracePeriodMs = RECONNECT_GRACE_PERIOD_MS;
+
+  constructor(options: RoomStoreOptions = {}) {
+    this.#now = options.now ?? Date.now;
+    this.#tokens = options.tokens ?? new TokenStore({ now: this.#now });
+    this.#reservations = options.reservations ?? new ReservationService({ now: this.#now });
+    this.#maxActiveRooms = options.maxActiveRooms ?? 2;
+    this.#maxRoomDurationMs = options.maxRoomDurationMs ?? 7_200_000;
+    positiveInteger(this.#maxActiveRooms, "maxActiveRooms");
+    positiveInteger(this.#maxRoomDurationMs, "maxRoomDurationMs");
+  }
+
+  async #atomic<T>(roomId: RoomId, work: () => T | Promise<T>): Promise<T> {
+    const previous = this.#tails.get(roomId) ?? Promise.resolve();
+    let release!: () => void;
+    const tail = new Promise<void>((resolve) => { release = resolve; });
+    this.#tails.set(roomId, tail);
+    await previous;
+    try {
+      return await work();
+    } finally {
+      release();
+      if (this.#tails.get(roomId) === tail) this.#tails.delete(roomId);
+    }
+  }
+
+  #touch(room: RoomAggregate): void {
+    room.roomRevision++;
+    room.lastActivityAt = new Date(this.#now()).toISOString();
+  }
+
+  #activeRoom(roomId: RoomId): RoomAggregate {
+    const room = this.#rooms.get(roomId);
+    if (!room) throw new ApiError("ROOM_NOT_FOUND");
+    if (room.status !== "active") throw new ApiError("ROOM_ENDED");
+    return room;
+  }
+
+  #admission(
+    roomId: RoomId,
+    participantId: ParticipantId,
+    role: ParticipantRole,
+    session: IssuedSession,
+    reservation: ProvisionalReservation,
+  ): AdmissionResult {
+    return {
+      roomId,
+      participantId,
+      role,
+      reservationId: reservation.reservationId,
+      reservationExpiresAt: reservation.expiresAt,
+      ...session,
+    };
+  }
+
+  #scheduleReservation(room: RoomAggregate, reservation: ProvisionalReservation): void {
+    const delay = Math.max(0, Date.parse(reservation.expiresAt) - this.#now());
+    const timer = setTimeout(() => { void this.expireReservation(room.roomId, reservation.reservationId); }, delay);
+    timer.unref();
+    room.reservationTimers.set(reservation.reservationId, timer);
+  }
+
+  #scheduleGrace(room: RoomAggregate, participant: ParticipantRecord): void {
+    if (participant.disconnectedAt === null || room.graceTimers.has(participant.participantId)) return;
+    const delay = Math.max(0, participant.disconnectedAt + this.#gracePeriodMs - this.#now());
+    const timer = setTimeout(() => { void this.sweepExpired(room.roomId); }, delay);
+    timer.unref();
+    room.graceTimers.set(participant.participantId, timer);
+  }
+
+  #clearReservationTimer(room: RoomAggregate, id: ReservationId): void {
+    const timer = room.reservationTimers.get(id);
+    if (timer) clearTimeout(timer);
+    room.reservationTimers.delete(id);
+  }
+
+  #clearGraceTimer(room: RoomAggregate, id: ParticipantId): void {
+    const timer = room.graceTimers.get(id);
+    if (timer) clearTimeout(timer);
+    room.graceTimers.delete(id);
+  }
+
+  #closeInLock(room: RoomAggregate, _reason: RoomCloseReason): void {
+    if (room.status !== "active") return;
+    room.status = "ending";
+    for (const id of room.reservationTimers.keys()) this.#clearReservationTimer(room, id);
+    for (const id of room.graceTimers.keys()) this.#clearGraceTimer(room, id);
+    if (room.deadlineTimer) clearTimeout(room.deadlineTimer);
+    room.reservations.clear();
+    room.participants.clear();
+    room.screenShareLease = null;
+    room.chatMessages.length = 0;
+    room.chatDedupe.clear();
+    this.#tokens.revokeRoom(room.roomId);
+    room.status = "ended";
+    this.#rooms.delete(room.roomId);
+  }
+
+  #electHostIfNeeded(room: RoomAggregate): void {
+    if (!room.needsHostElection) return;
+    const next = electConnectedHost(room.participants.values());
+    if (!next) return;
+    for (const participant of room.participants.values()) participant.role = "participant";
+    next.role = "host";
+    room.hostParticipantId = next.participantId;
+    room.needsHostElection = false;
+  }
+
+  #removeParticipant(room: RoomAggregate, participantId: ParticipantId): void {
+    const participant = room.participants.get(participantId);
+    if (!participant) return;
+    for (const reservation of room.reservations.values()) {
+      if (reservation.participantId !== participantId) continue;
+      reservation.state = "cancelled";
+      room.reservations.delete(reservation.reservationId);
+      this.#clearReservationTimer(room, reservation.reservationId);
+    }
+    this.#clearGraceTimer(room, participantId);
+    transitionParticipant(participant, "left", this.#now());
+    room.participants.delete(participantId);
+    this.#tokens.revokeParticipant(room.roomId, participantId);
+    if (participantId === room.hostParticipantId) room.needsHostElection = true;
+    this.#electHostIfNeeded(room);
+    this.#touch(room);
+    if (room.participants.size === 0) this.#closeInLock(room, "last_participant_left");
+  }
+
+  #expireReservationInLock(room: RoomAggregate, reservation: ProvisionalReservation): void {
+    if (reservation.state !== "reserved" || !this.#reservations.isExpired(reservation)) return;
+    reservation.state = "expired";
+    room.reservations.delete(reservation.reservationId);
+    this.#clearReservationTimer(room, reservation.reservationId);
+    const participant = room.participants.get(reservation.participantId);
+    if (participant && participant.connectionGeneration === reservation.expectedConnectionGeneration) {
+      this.#removeParticipant(room, participant.participantId);
+    }
+  }
+
+  #expireDueInLock(room: RoomAggregate): void {
+    if (this.#now() >= Date.parse(room.maxDurationDeadline)) {
+      this.#closeInLock(room, "max_duration");
+      return;
+    }
+    for (const reservation of room.reservations.values()) {
+      this.#expireReservationInLock(room, reservation);
+      if (!this.#rooms.has(room.roomId)) return;
+    }
+    for (const participant of room.participants.values()) {
+      if (participant.state === "temporarily_disconnected" && participant.disconnectedAt !== null &&
+          this.#now() - participant.disconnectedAt >= this.#gracePeriodMs) {
+        this.#removeParticipant(room, participant.participantId);
+        if (!this.#rooms.has(room.roomId)) return;
+      }
+    }
+  }
+
+  async createRoom(displayName: unknown, maxParticipants: number): Promise<CreatedRoom> {
+    const roomId = generateRoomId();
+    return this.#atomic(roomId, () => this.#createRoomInLock(roomId, displayName, maxParticipants));
+  }
+
+  #createRoomInLock(roomId: RoomId, displayName: unknown, maxParticipants: number): CreatedRoom {
+    const name = normalizeDisplayName(displayName);
+    capacity(maxParticipants);
+    if (this.#rooms.size >= this.#maxActiveRooms) throw new ApiError("CAPACITY_LIMITED");
+    const participantId = generateParticipantId();
+    const now = this.#now();
+    try {
+      const invite = this.#tokens.issueInvite(roomId);
+      const session = this.#tokens.issueSession(roomId, participantId, 0);
+      const reservation = this.#reservations.create(
+        roomId, participantId, "create_host", session.participantToken, 0,
+      );
+      const createdAt = new Date(now).toISOString();
+      const participant = createParticipant(participantId, name, "host", now);
+      const room: RoomAggregate = {
+        roomId,
+        status: "active",
+        maxParticipants,
+        hostParticipantId: participantId,
+        needsHostElection: false,
+        participants: new Map([[participantId, participant]]),
+        reservations: new Map([[reservation.reservationId, reservation]]),
+        screenShareLease: null,
+        chatMessages: [],
+        chatDedupe: new Map(),
+        reservationTimers: new Map(),
+        graceTimers: new Map(),
+        deadlineTimer: null,
+        roomRevision: 1,
+        eventSequence: 0,
+        createdAt,
+        lastActivityAt: createdAt,
+        maxDurationDeadline: new Date(now + this.#maxRoomDurationMs).toISOString(),
+      };
+      this.#rooms.set(roomId, room);
+      this.#scheduleReservation(room, reservation);
+      const deadlineTimer = setTimeout(() => { void this.sweepExpired(roomId); }, this.#maxRoomDurationMs);
+      deadlineTimer.unref();
+      room.deadlineTimer = deadlineTimer;
+      return {
+        ...this.#admission(roomId, participantId, "host", session, reservation),
+        inviteCredential: invite.inviteCredential,
+        inviteExpiresAt: invite.expiresAt,
+      };
+    } catch (error) {
+      this.#tokens.revokeRoom(roomId);
+      this.#rooms.delete(roomId);
+      throw error;
+    }
+  }
+
+  async joinRoom(roomId: RoomId, displayName: unknown, inviteCredential: unknown): Promise<AdmissionResult> {
+    return this.#atomic(roomId, () => {
+      const room = this.#activeRoom(roomId);
+      this.#expireDueInLock(room);
+      this.#activeRoom(roomId);
+      const name = normalizeDisplayName(displayName);
+      this.#tokens.verifyInvite(roomId, inviteCredential);
+      if (occupancy(room.participants.values()).occupied >= room.maxParticipants) {
+        throw new ApiError("ROOM_FULL");
+      }
+      const participantId = generateParticipantId();
+      try {
+        const session = this.#tokens.issueSession(roomId, participantId, 0);
+        const reservation = this.#reservations.create(
+          roomId, participantId, "join", session.participantToken, 0,
+        );
+        const participant = createParticipant(participantId, name, "participant", this.#now());
+        room.participants.set(participantId, participant);
+        room.reservations.set(reservation.reservationId, reservation);
+        this.#scheduleReservation(room, reservation);
+        this.#touch(room);
+        return this.#admission(roomId, participantId, "participant", session, reservation);
+      } catch (error) {
+        this.#tokens.revokeParticipant(roomId, participantId);
+        throw error;
+      }
+    });
+  }
+
+  async reconnectRoom(
+    roomId: RoomId, participantId: ParticipantId, reconnectToken: unknown,
+  ): Promise<AdmissionResult> {
+    return this.#atomic(roomId, () => {
+      const room = this.#activeRoom(roomId);
+      this.#expireDueInLock(room);
+      this.#activeRoom(roomId);
+      const participant = room.participants.get(participantId);
+      if (!participant) throw new ApiError("PARTICIPANT_NOT_FOUND");
+      if (participant.state !== "temporarily_disconnected") throw new ApiError("TOKEN_REPLAYED");
+      if (Array.from(room.reservations.values()).some((item) => item.participantId === participantId)) {
+        throw new ApiError("ALREADY_BOOTSTRAPPED");
+      }
+      const session = this.#tokens.reconnect(roomId, participantId, reconnectToken);
+      participant.connectionGeneration = session.connectionGeneration;
+      const reservation = this.#reservations.create(
+        roomId, participantId, "reconnect", session.participantToken, session.connectionGeneration,
+      );
+      room.reservations.set(reservation.reservationId, reservation);
+      this.#scheduleReservation(room, reservation);
+      this.#touch(room);
+      return this.#admission(roomId, participantId, participant.role, session, reservation);
+    });
+  }
+
+  async consumeReservation(
+    roomId: RoomId,
+    participantId: ParticipantId,
+    reservationId: ReservationId,
+    generation: number,
+    participantToken: unknown,
+  ): Promise<void> {
+    return this.#atomic(roomId, () => {
+      const room = this.#activeRoom(roomId);
+      this.#expireDueInLock(room);
+      this.#activeRoom(roomId);
+      const reservation = room.reservations.get(reservationId);
+      if (!reservation || reservation.state !== "reserved") throw new ApiError("TOKEN_REPLAYED");
+      if (reservation.roomId !== roomId || reservation.participantId !== participantId ||
+          reservation.expectedConnectionGeneration !== generation ||
+          !this.#reservations.matches(reservation, participantToken)) {
+        throw new ApiError("INVALID_TOKEN");
+      }
+      const participant = room.participants.get(participantId);
+      if (!participant || participant.connectionGeneration !== generation) throw new ApiError("TOKEN_REPLAYED");
+      this.#tokens.consumeParticipant(roomId, participantId, generation, participantToken);
+      transitionParticipant(participant, "connected", this.#now());
+      reservation.state = "consumed";
+      room.reservations.delete(reservationId);
+      this.#clearReservationTimer(room, reservationId);
+      this.#clearGraceTimer(room, participantId);
+      this.#electHostIfNeeded(room);
+      this.#touch(room);
+    });
+  }
+
+  async markDisconnected(roomId: RoomId, participantId: ParticipantId, generation: number): Promise<void> {
+    return this.#atomic(roomId, () => {
+      const room = this.#activeRoom(roomId);
+      const participant = room.participants.get(participantId);
+      if (!participant) throw new ApiError("PARTICIPANT_NOT_FOUND");
+      if (participant.connectionGeneration !== generation) throw new ApiError("TOKEN_REPLAYED");
+      if (participant.state === "temporarily_disconnected") return;
+      if (participant.state !== "connected") throw new ApiError("INVALID_REQUEST");
+      this.#tokens.markDisconnected(roomId, participantId, generation);
+      transitionParticipant(participant, "temporarily_disconnected", this.#now());
+      this.#scheduleGrace(room, participant);
+      this.#touch(room);
+    });
+  }
+
+  async leaveParticipant(roomId: RoomId, participantId: ParticipantId): Promise<void> {
+    return this.#atomic(roomId, () => {
+      const room = this.#activeRoom(roomId);
+      this.#removeParticipant(room, participantId);
+    });
+  }
+
+  async expireReservation(roomId: RoomId, reservationId: ReservationId): Promise<boolean> {
+    return this.#atomic(roomId, () => {
+      const room = this.#rooms.get(roomId);
+      if (!room) return false;
+      const reservation = room.reservations.get(reservationId);
+      if (!reservation) return false;
+      if (!this.#reservations.isExpired(reservation)) {
+        this.#clearReservationTimer(room, reservationId);
+        this.#scheduleReservation(room, reservation);
+        return false;
+      }
+      this.#expireReservationInLock(room, reservation);
+      return true;
+    });
+  }
+
+  async sweepExpired(roomId: RoomId): Promise<void> {
+    return this.#atomic(roomId, () => {
+      const room = this.#rooms.get(roomId);
+      if (room) this.#expireDueInLock(room);
+    });
+  }
+
+  async closeRoom(roomId: RoomId, reason: RoomCloseReason): Promise<boolean> {
+    if (!CLOSE_REASONS.has(reason)) throw new ApiError("INVALID_REQUEST");
+    return this.#atomic(roomId, () => {
+      const room = this.#rooms.get(roomId);
+      if (!room) return false;
+      this.#closeInLock(room, reason);
+      return true;
+    });
+  }
+
+  async getRoom(roomId: RoomId): Promise<RoomView> {
+    return this.#atomic(roomId, () => {
+      const room = this.#activeRoom(roomId);
+      this.#expireDueInLock(room);
+      this.#activeRoom(roomId);
+      return {
+        roomId: room.roomId,
+        status: room.status,
+        maxParticipants: room.maxParticipants,
+        hostParticipantId: room.hostParticipantId,
+        roomRevision: room.roomRevision,
+        eventSequence: room.eventSequence,
+        occupancy: occupancy(room.participants.values()),
+        participants: Array.from(room.participants.values(), (participant) => ({
+          participantId: participant.participantId,
+          displayName: participant.displayName,
+          role: participant.role,
+          state: participant.state,
+          connectionGeneration: participant.connectionGeneration,
+        })),
+      };
+    });
+  }
+}
