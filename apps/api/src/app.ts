@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import type { ApiConfig } from "./config/types.js";
 import { createReadiness, type ProviderConfigCheck } from "./ready.js";
+import { errorHttpStatus, normalizeHttpError, serializeError } from "./errors/serialize.js";
 
 export interface HealthCounters {
   activeRooms: number;
@@ -18,6 +19,11 @@ export function buildApp(config: ApiConfig, options: AppOptions = {}): FastifyIn
   const app = Fastify({ logger: false });
   const getHealthCounters = options.getHealthCounters ?? (() => ({ activeRooms: 0, activeParticipants: 0 }));
   const readiness = createReadiness(config, options.providerReadinessCheck);
+
+  app.setErrorHandler((error, _request, reply) => {
+    const safeError = normalizeHttpError(error);
+    reply.code(errorHttpStatus(safeError)).send(serializeError(safeError));
+  });
 
   app.addHook("onReady", readiness.initialize);
 

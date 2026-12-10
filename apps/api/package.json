@@ -8,8 +8,9 @@
   },
   "scripts": {
     "dev": "node --watch dist/server.js",
-    "build": "tsc",
+    "build": "pnpm --filter @voxa/contracts build && tsc",
     "typecheck": "tsc --noEmit",
+    "test": "pnpm build && node --test dist/tokens/*.test.js dist/errors/*.test.js",
     "start": "node dist/server.js"
   },
   "dependencies": {

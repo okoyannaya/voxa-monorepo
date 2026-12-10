@@ -4,8 +4,8 @@
 +O-003 — Shared contracts package  
 +BE-001 — API package, runtime и config  
 +OPS-002 — Render и environment schema  
-FE-001 — Web package, Vite shell и routes  
-BE-002 — IDs, credentials, tokens и errors  
++FE-001 — Web package, Vite shell и routes  
++BE-002 — IDs, credentials, tokens и errors  
 BE-003 — Room store, participants и reservations  
 BE-004 — HTTP bootstrap и read-only routes  
 BE-005 — WSS server и bootstrap gate  
