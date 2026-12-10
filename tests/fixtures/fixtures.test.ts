@@ -104,34 +104,45 @@ test("fake SFU scripts success, partial success, stale, 401, 429 and 5xx", async
     const bootstrap = await fixture.sfu.bootstrap(identity);
     assert.equal(bootstrap.appId, "fake-sfu");
     assert.deepEqual(bootstrap.iceServers, []);
-    const sessionId = bootstrap.publishSessionData.sessionId as string;
-    const tracks = fixture.media.cameraAndMicrophone().getTracks();
-    fixture.sfu.enqueue("publish", "partial_success");
-    const partial = await fixture.sfu.publish(sessionId, tracks);
-    assert.deepEqual(partial.accepted, [tracks[0]?.id]);
-    assert.deepEqual(partial.rejected.map((item) => item.id), [tracks[1]?.id]);
-    const published = await fixture.sfu.publish(sessionId, tracks);
-    assert.equal(published.accepted.length, 2);
-    fixture.sfu.enqueue("subscribe", "partial_success");
-    assert.equal((await fixture.sfu.subscribe(sessionId, published.accepted)).accepted.length, 1);
+    const publishId = bootstrap.publishSessionData.sessionId as string;
+    const receiveId = bootstrap.receiveSessionData.sessionId as string;
+    assert.notEqual(publishId, receiveId);
+    const tracks = [{ trackName: "camera" as const }, { trackName: "microphone" as const }];
+    fixture.sfu.enqueue("publishTracks", "partial_success");
+    const partial = await fixture.sfu.publishTracks({ sessionId: publishId, tracks });
+    assert.deepEqual(partial.results.map((item) => item.status), ["accepted", "failed"]);
+    await fixture.sfu.renegotiate({ sessionId: publishId, offerSdp: "fixture-offer" });
+    const published = await fixture.sfu.publishTracks({ sessionId: publishId, tracks: [tracks[1]!] });
+    assert.equal(published.results[0]?.status, "accepted");
+    await fixture.sfu.renegotiate({ sessionId: publishId, offerSdp: "fixture-offer" });
+    fixture.sfu.enqueue("subscribeTracks", "partial_success");
+    const subscriptions = await fixture.sfu.subscribeTracks({ sessionId: receiveId,
+      tracks: tracks.map((track) => ({ publisherSessionId: publishId, trackName: track.trackName })) });
+    assert.deepEqual(subscriptions.results.map((item) => item.status), ["accepted", "failed"]);
     const anotherRoom = await fixture.create("Other host");
     const otherSession = await fixture.sfu.createSession({
-      roomId: anotherRoom.roomId, participantId: anotherRoom.participantId, generation: 0,
+      roomId: anotherRoom.roomId, participantId: anotherRoom.participantId,
+      mediaGeneration: 0, role: "receive",
     });
-    assert.deepEqual((await fixture.sfu.subscribe(otherSession.sessionId, published.accepted)).accepted, []);
+    await assert.rejects(() => fixture.sfu.subscribeTracks({ sessionId: otherSession.sessionId,
+      tracks: [{ publisherSessionId: publishId, trackName: "camera" }] }),
+    (error: unknown) => error instanceof FakeSfuError && error.status === 403);
     for (const [mode, status] of [
       ["stale_session", 409], ["unauthorized", 401], ["rate_limited", 429], ["server_error", 503],
     ] as const) {
-      const operation: FakeSfuOperation = "publish";
+      const operation: FakeSfuOperation = "publishTracks";
       fixture.sfu.enqueue(operation, mode);
-      await assert.rejects(() => fixture.sfu.publish(sessionId, tracks),
+      await assert.rejects(() => fixture.sfu.publishTracks({ sessionId: publishId, tracks }),
         (error: unknown) => error instanceof FakeSfuError && error.status === status);
     }
-    await fixture.sfu.closeSession(sessionId);
-    await assert.rejects(() => fixture.sfu.publish(sessionId, tracks),
+    await fixture.sfu.closeSession(publishId);
+    await assert.rejects(() => fixture.sfu.publishTracks({ sessionId: publishId, tracks }),
       (error: unknown) => error instanceof FakeSfuError && error.code === "STALE_SESSION");
-    const replacement = await fixture.sfu.createSession(identity);
-    assert.deepEqual((await fixture.sfu.subscribe(replacement.sessionId, published.accepted)).accepted, []);
+    const replacement = await fixture.sfu.createSession({
+      roomId: identity.roomId, participantId: identity.participantId,
+      mediaGeneration: identity.generation, role: "publish",
+    });
+    assert.equal(replacement.role, "publish");
     assert.equal(fixture.sfu.calls.some((call) => "credential" in call), false);
   } finally {
     await fixture.close();

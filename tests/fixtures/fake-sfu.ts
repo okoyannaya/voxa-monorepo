@@ -1,150 +1,348 @@
-import type { ParticipantId, RoomId } from "../../packages/contracts/src/ids.js";
 import type { MediaBootstrapPayload } from "../../packages/contracts/src/events.js";
-import type { FakeMediaTrack } from "./fake-media.js";
+import type { ParticipantId, RoomId } from "../../packages/contracts/src/ids.js";
+import type { TrackName } from "../../packages/contracts/src/room.js";
+import {
+  SfuProviderError,
+  type CloseTracksInput, type CreateSessionInput, type PublishTracksInput,
+  type RenegotiateInput, type RenegotiateResult, type SfuConnectionApi,
+  type SfuOperation, type SfuSession, type SfuSessionSnapshot,
+  type SfuTrackBatchResult, type SfuTrackResult, type SubscribeTracksInput,
+} from "../../apps/api/src/sfu/sfu-connection-api.js";
 
-export type FakeSfuOperation = "createSession" | "publish" | "subscribe" | "closeSession";
+export type FakeSfuOperation = SfuOperation;
 export type FakeSfuOutcome =
-  | "success" | "partial_success" | "stale_session" | "unauthorized" | "rate_limited" | "server_error";
+  | "success" | "partial_success" | "stale_session" | "unauthorized" | "forbidden"
+  | "timeout" | "rate_limited" | "server_error" | "network_error";
 
-export interface FakeSfuIdentity {
+export interface FakeSfuCall {
+  operation: SfuOperation;
+  sessionId?: string;
+  role?: "publish" | "receive";
+  trackNames?: TrackName[];
+  trackIds?: string[];
+}
+
+export interface FakeBootstrapIdentity {
   roomId: RoomId;
   participantId: ParticipantId;
   generation: number;
 }
 
-export interface FakeSfuSession extends FakeSfuIdentity {
-  sessionId: string;
+interface FakeTrack {
+  trackId: string;
+  trackName: TrackName;
+  publisherSessionId?: string;
+  publisherTrackId?: string;
 }
 
-export interface FakeSfuBatchResult {
-  accepted: string[];
-  rejected: Array<{ id: string; code: "PROVIDER_PARTIAL_FAILURE" }>;
+interface FakeSession extends SfuSession {
+  state: "open" | "closed";
+  negotiationRequired: boolean;
+  tracks: Map<string, FakeTrack>;
 }
 
-export interface FakeSfuCall {
-  operation: FakeSfuOperation;
-  sessionId?: string;
-  itemIds?: string[];
-}
+export class FakeSfuError extends SfuProviderError {
+  readonly code: string;
 
-export class FakeSfuError extends Error {
   constructor(
-    readonly code: "STALE_SESSION" | "UNAUTHORIZED" | "RATE_LIMITED" | "PROVIDER_UNAVAILABLE",
-    readonly status: 409 | 401 | 429 | 503,
-    readonly retryAfterMs?: number,
+    kind: ConstructorParameters<typeof SfuProviderError>[0],
+    status?: number,
+    retryAfterMs?: number,
   ) {
-    super(code);
+    super(kind, status, retryAfterMs);
     this.name = "FakeSfuError";
+    this.code = kind.toUpperCase();
   }
 }
 
-/** State and scripted failures are private to each instance; calls never record credentials. */
-export class FakeSfuConnectionApi {
-  readonly #sessions = new Map<string, FakeSfuSession>();
-  readonly #publications = new Map<string, { roomId: RoomId; sessionId: string }>();
-  readonly #outcomes = new Map<FakeSfuOperation, FakeSfuOutcome[]>();
+const TRACK_NAMES = new Set<TrackName>(["camera", "microphone", "screen", "screen_audio"]);
+
+/** Deterministic, instance-local provider with separate publish/receive sessions. */
+export class FakeSfuConnectionApi implements SfuConnectionApi {
+  readonly #sessions = new Map<string, FakeSession>();
+  readonly #outcomes = new Map<SfuOperation, FakeSfuOutcome[]>();
   readonly #calls: FakeSfuCall[] = [];
+  readonly #tails = new Map<string, Promise<void>>();
   #nextSession = 0;
+  #nextTrack = 0;
 
   get calls(): FakeSfuCall[] {
-    return this.#calls.map((call) => ({ ...call, itemIds: call.itemIds && [...call.itemIds] }));
+    return this.#calls.map((call) => ({
+      ...call,
+      trackNames: call.trackNames && [...call.trackNames],
+      trackIds: call.trackIds && [...call.trackIds],
+    }));
   }
 
-  enqueue(operation: FakeSfuOperation, outcome: FakeSfuOutcome): void {
-    if (outcome === "partial_success" && operation !== "publish" && operation !== "subscribe") {
-      throw new RangeError("Partial success applies only to publish and subscribe");
+  get activeSessionCount(): number {
+    return [...this.#sessions.values()].filter((session) => session.state === "open").length;
+  }
+
+  get activeTrackCount(): number {
+    return [...this.#sessions.values()].reduce((count, session) => count + session.tracks.size, 0);
+  }
+
+  enqueue(operation: SfuOperation, outcome: FakeSfuOutcome): void {
+    if (outcome === "partial_success" && operation !== "publishTracks" && operation !== "subscribeTracks") {
+      throw new RangeError("Partial success applies only to track batches");
     }
     const queue = this.#outcomes.get(operation) ?? [];
     queue.push(outcome);
     this.#outcomes.set(operation, queue);
   }
 
-  #outcome(operation: FakeSfuOperation): FakeSfuOutcome {
+  #nextOutcome(operation: SfuOperation): FakeSfuOutcome {
     return this.#outcomes.get(operation)?.shift() ?? "success";
   }
 
   #check(outcome: FakeSfuOutcome): void {
     switch (outcome) {
-      case "stale_session": throw new FakeSfuError("STALE_SESSION", 409);
-      case "unauthorized": throw new FakeSfuError("UNAUTHORIZED", 401);
-      case "rate_limited": throw new FakeSfuError("RATE_LIMITED", 429, 1_000);
-      case "server_error": throw new FakeSfuError("PROVIDER_UNAVAILABLE", 503);
+      case "stale_session": throw new FakeSfuError("stale_session", 409);
+      case "unauthorized": throw new FakeSfuError("unauthorized", 401);
+      case "forbidden": throw new FakeSfuError("forbidden", 403);
+      case "timeout": throw new FakeSfuError("timeout", 408);
+      case "rate_limited": throw new FakeSfuError("rate_limited", 429, 1_000);
+      case "server_error": throw new FakeSfuError("server_error", 503);
+      case "network_error": throw new FakeSfuError("network_error");
     }
   }
 
-  #session(sessionId: string): FakeSfuSession {
+  #session(sessionId: string): FakeSession {
     const session = this.#sessions.get(sessionId);
-    if (!session) throw new FakeSfuError("STALE_SESSION", 409);
+    if (!session || session.state === "closed") throw new FakeSfuError("stale_session", 409);
     return session;
   }
 
-  async createSession(identity: FakeSfuIdentity): Promise<FakeSfuSession> {
-    this.#calls.push({ operation: "createSession" });
-    const outcome = this.#outcome("createSession");
-    this.#check(outcome);
-    const session = { ...identity, sessionId: `fake-session-${++this.#nextSession}` };
+  async #serialize<T>(sessionId: string, work: () => T | Promise<T>): Promise<T> {
+    const previous = this.#tails.get(sessionId) ?? Promise.resolve();
+    let release!: () => void;
+    const tail = new Promise<void>((resolve) => { release = resolve; });
+    this.#tails.set(sessionId, tail);
+    await previous;
+    try { return await work(); }
+    finally {
+      release();
+      if (this.#tails.get(sessionId) === tail) this.#tails.delete(sessionId);
+    }
+  }
+
+  #record(call: FakeSfuCall): void { this.#calls.push(call); }
+
+  #copySession(session: FakeSession): SfuSession {
+    return {
+      sessionId: session.sessionId, roomId: session.roomId,
+      participantId: session.participantId, mediaGeneration: session.mediaGeneration,
+      role: session.role, correlationId: session.correlationId,
+    };
+  }
+
+  async createSession(input: CreateSessionInput): Promise<SfuSession> {
+    this.#record({ operation: "createSession", role: input.role });
+    this.#check(this.#nextOutcome("createSession"));
+    if (!Number.isSafeInteger(input.mediaGeneration) || input.mediaGeneration < 0) {
+      throw new FakeSfuError("invalid_request", 400);
+    }
+    const session: FakeSession = {
+      ...input,
+      sessionId: `fake-session-${++this.#nextSession}`,
+      correlationId: `${input.roomId}:${input.participantId}:${input.mediaGeneration}`,
+      state: "open", negotiationRequired: false, tracks: new Map(),
+    };
     this.#sessions.set(session.sessionId, session);
-    return { ...session };
+    return this.#copySession(session);
   }
 
-  async publish(sessionId: string, tracks: readonly FakeMediaTrack[]): Promise<FakeSfuBatchResult> {
-    this.#calls.push({ operation: "publish", sessionId, itemIds: tracks.map((track) => track.id) });
-    const outcome = this.#outcome("publish");
-    this.#check(outcome);
-    const session = this.#session(sessionId);
-    if (outcome === "partial_success" && tracks.length < 2) {
-      throw new RangeError("Partial success requires at least two tracks");
+  #assertTrackName(trackName: TrackName): void {
+    if (!TRACK_NAMES.has(trackName)) throw new FakeSfuError("invalid_request", 400);
+  }
+
+  #assertReady(session: FakeSession, role: "publish" | "receive"): void {
+    if (session.role !== role || session.negotiationRequired) {
+      throw new FakeSfuError("invalid_request", 409);
     }
-    const accepted = tracks.slice(0, outcome === "partial_success" ? 1 : undefined).map((track) => track.id);
-    for (const id of accepted) this.#publications.set(id, { roomId: session.roomId, sessionId });
+  }
+
+  #accepted(trackName: TrackName, trackId: string, publisherSessionId?: string): SfuTrackResult {
+    return { trackName, status: "accepted", trackId,
+      ...(publisherSessionId && { publisherSessionId }) };
+  }
+
+  #failed(trackName: TrackName, code: "TRACK_FAILED" | "TRACK_NOT_FOUND",
+    publisherSessionId?: string): SfuTrackResult {
     return {
-      accepted,
-      rejected: tracks.slice(accepted.length).map((track) => ({
-        id: track.id, code: "PROVIDER_PARTIAL_FAILURE" as const,
-      })),
+      trackName, status: "failed",
+      ...(publisherSessionId && { publisherSessionId }),
+      failure: { code, retryable: code === "TRACK_FAILED" },
     };
   }
 
-  async subscribe(sessionId: string, publicationIds: readonly string[]): Promise<FakeSfuBatchResult> {
-    this.#calls.push({ operation: "subscribe", sessionId, itemIds: [...publicationIds] });
-    const outcome = this.#outcome("subscribe");
-    this.#check(outcome);
-    const session = this.#session(sessionId);
-    if (outcome === "partial_success" && publicationIds.length < 2) {
-      throw new RangeError("Partial success requires at least two publications");
-    }
-    const available = publicationIds.filter((id) => {
-      const publication = this.#publications.get(id);
-      return publication?.roomId === session.roomId && this.#sessions.has(publication.sessionId);
+  async publishTracks(input: PublishTracksInput): Promise<SfuTrackBatchResult> {
+    return this.#serialize(input.sessionId, () => {
+      this.#record({ operation: "publishTracks", sessionId: input.sessionId,
+        trackNames: input.tracks.map((track) => track.trackName) });
+      const session = this.#session(input.sessionId);
+      this.#assertReady(session, "publish");
+      for (const track of input.tracks) this.#assertTrackName(track.trackName);
+      const outcome = this.#nextOutcome("publishTracks");
+      this.#check(outcome);
+      if (outcome === "partial_success" && input.tracks.length < 2) {
+        throw new RangeError("Partial success requires at least two tracks");
+      }
+      const results: SfuTrackResult[] = [];
+      let acceptedNew = false;
+      input.tracks.forEach((track, index) => {
+        if (outcome === "partial_success" && index > 0) {
+          results.push(this.#failed(track.trackName, "TRACK_FAILED"));
+          return;
+        }
+        const existing = [...session.tracks.values()].find((item) => item.trackName === track.trackName);
+        if (existing) {
+          results.push(this.#accepted(track.trackName, existing.trackId));
+          return;
+        }
+        const trackId = `fake-track-${++this.#nextTrack}`;
+        session.tracks.set(trackId, { trackId, trackName: track.trackName });
+        results.push(this.#accepted(track.trackName, trackId));
+        acceptedNew = true;
+      });
+      if (acceptedNew) session.negotiationRequired = true;
+      return { results, negotiationRequired: session.negotiationRequired };
     });
-    const accepted = available.slice(0, outcome === "partial_success" ? 1 : undefined);
-    return {
-      accepted,
-      rejected: publicationIds.filter((id) => !accepted.includes(id)).map((id) => ({
-        id, code: "PROVIDER_PARTIAL_FAILURE" as const,
-      })),
-    };
+  }
+
+  async subscribeTracks(input: SubscribeTracksInput): Promise<SfuTrackBatchResult> {
+    return this.#serialize(input.sessionId, () => {
+      this.#record({ operation: "subscribeTracks", sessionId: input.sessionId,
+        trackNames: input.tracks.map((track) => track.trackName) });
+      const session = this.#session(input.sessionId);
+      this.#assertReady(session, "receive");
+      for (const track of input.tracks) {
+        this.#assertTrackName(track.trackName);
+        const publisher = this.#sessions.get(track.publisherSessionId);
+        if (publisher && publisher.roomId !== session.roomId) throw new FakeSfuError("forbidden", 403);
+      }
+      const outcome = this.#nextOutcome("subscribeTracks");
+      this.#check(outcome);
+      if (outcome === "partial_success" && input.tracks.length < 2) {
+        throw new RangeError("Partial success requires at least two tracks");
+      }
+      const results: SfuTrackResult[] = [];
+      let acceptedNew = false;
+      input.tracks.forEach((track, index) => {
+        const publisher = this.#sessions.get(track.publisherSessionId);
+        const publication = publisher?.state === "open" && publisher.role === "publish"
+          ? [...publisher.tracks.values()].find((item) => item.trackName === track.trackName)
+          : undefined;
+        if (!publication) {
+          results.push(this.#failed(track.trackName, "TRACK_NOT_FOUND", track.publisherSessionId));
+          return;
+        }
+        if (outcome === "partial_success" && index > 0) {
+          results.push(this.#failed(track.trackName, "TRACK_FAILED", track.publisherSessionId));
+          return;
+        }
+        const existing = [...session.tracks.values()].find((item) =>
+          item.publisherTrackId === publication.trackId);
+        if (existing) {
+          results.push(this.#accepted(track.trackName, existing.trackId, track.publisherSessionId));
+          return;
+        }
+        const trackId = `fake-track-${++this.#nextTrack}`;
+        session.tracks.set(trackId, {
+          trackId, trackName: track.trackName,
+          publisherSessionId: track.publisherSessionId,
+          publisherTrackId: publication.trackId,
+        });
+        results.push(this.#accepted(track.trackName, trackId, track.publisherSessionId));
+        acceptedNew = true;
+      });
+      if (acceptedNew) session.negotiationRequired = true;
+      return { results, negotiationRequired: session.negotiationRequired };
+    });
+  }
+
+  async renegotiate(input: RenegotiateInput): Promise<RenegotiateResult> {
+    return this.#serialize(input.sessionId, () => {
+      this.#record({ operation: "renegotiate", sessionId: input.sessionId });
+      const session = this.#session(input.sessionId);
+      this.#check(this.#nextOutcome("renegotiate"));
+      if (!input.offerSdp || (!session.negotiationRequired && !input.iceRestart)) {
+        throw new FakeSfuError("invalid_request", 409);
+      }
+      session.negotiationRequired = false;
+      return { answerSdp: `fake-answer-${session.sessionId}` };
+    });
+  }
+
+  #removeTrack(session: FakeSession, trackId: string): void {
+    if (!session.tracks.delete(trackId)) return;
+    if (session.role === "publish") {
+      for (const receiver of this.#sessions.values()) {
+        for (const [id, subscription] of receiver.tracks) {
+          if (subscription.publisherTrackId === trackId) receiver.tracks.delete(id);
+        }
+      }
+    }
+  }
+
+  async closeTracks(input: CloseTracksInput): Promise<void> {
+    return this.#serialize(input.sessionId, () => {
+      this.#record({ operation: "closeTracks", sessionId: input.sessionId,
+        trackIds: [...input.trackIds] });
+      const session = this.#sessions.get(input.sessionId);
+      if (!session || session.state === "closed") return;
+      this.#check(this.#nextOutcome("closeTracks"));
+      for (const trackId of input.trackIds) this.#removeTrack(session, trackId);
+    });
+  }
+
+  async inspectSession(sessionId: string): Promise<SfuSessionSnapshot> {
+    return this.#serialize(sessionId, () => {
+      this.#record({ operation: "inspectSession", sessionId });
+      this.#check(this.#nextOutcome("inspectSession"));
+      const session = this.#sessions.get(sessionId);
+      if (!session) throw new FakeSfuError("stale_session", 409);
+      return {
+        ...this.#copySession(session), state: session.state,
+        negotiationRequired: session.negotiationRequired,
+        tracks: [...session.tracks.values()].map(({ trackId, trackName, publisherSessionId }) => ({
+          trackId, trackName, ...(publisherSessionId && { publisherSessionId }),
+        })),
+      };
+    });
   }
 
   async closeSession(sessionId: string): Promise<void> {
-    this.#calls.push({ operation: "closeSession", sessionId });
-    const outcome = this.#outcome("closeSession");
-    this.#check(outcome);
-    this.#session(sessionId);
-    this.#sessions.delete(sessionId);
-    for (const [id, publication] of this.#publications) {
-      if (publication.sessionId === sessionId) this.#publications.delete(id);
-    }
+    return this.#serialize(sessionId, () => {
+      this.#record({ operation: "closeSession", sessionId });
+      const session = this.#sessions.get(sessionId);
+      if (!session || session.state === "closed") return;
+      this.#check(this.#nextOutcome("closeSession"));
+      for (const trackId of [...session.tracks.keys()]) this.#removeTrack(session, trackId);
+      session.state = "closed";
+      session.negotiationRequired = false;
+    });
   }
 
-  /** Compatible with SocketServerOptions.getMediaBootstrap; all fields are synthetic. */
-  readonly bootstrap = async (identity: FakeSfuIdentity): Promise<MediaBootstrapPayload> => {
-    const session = await this.createSession(identity);
-    return {
-      iceServers: [],
-      appId: "fake-sfu",
-      publishSessionData: { sessionId: session.sessionId },
-      receiveSessionData: { sessionId: session.sessionId },
+  /** WSS test helper: synthetic public data for two independent sessions. */
+  readonly bootstrap = async (identity: FakeBootstrapIdentity): Promise<MediaBootstrapPayload> => {
+    const sessionIdentity = {
+      roomId: identity.roomId,
+      participantId: identity.participantId,
+      mediaGeneration: identity.generation,
     };
+    const publish = await this.createSession({ ...sessionIdentity, role: "publish" });
+    try {
+      const receive = await this.createSession({ ...sessionIdentity, role: "receive" });
+      return {
+        iceServers: [], appId: "fake-sfu",
+        publishSessionData: { sessionId: publish.sessionId },
+        receiveSessionData: { sessionId: receive.sessionId },
+      };
+    } catch (error) {
+      try { await this.closeSession(publish.sessionId); }
+      catch { /* The original bootstrap failure remains authoritative. */ }
+      throw error;
+    }
   };
 }
