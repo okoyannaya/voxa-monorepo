@@ -19,6 +19,7 @@ const PUBLIC_MESSAGES: Record<ErrorCode, string> = {
   INVITE_EXPIRED: "Invitation expired",
   BOOTSTRAP_REQUIRED: "Bootstrap required",
   ALREADY_BOOTSTRAPPED: "Already bootstrapped",
+  REVISION_CONFLICT: "Room revision conflict",
   PARTICIPANT_NOT_FOUND: "Participant not found",
   NOT_HOST: "Host permission required",
   TARGET_NOT_CONNECTED: "Target is not connected",

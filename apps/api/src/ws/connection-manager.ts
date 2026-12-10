@@ -20,7 +20,6 @@ export class ConnectionManager {
   readonly #connections = new Map<WebSocket, SocketConnection>();
   readonly #bound = new Map<string, WebSocket>();
   readonly #queues = new Map<WebSocket, Promise<void>>();
-  readonly #eventSequences = new Map<RoomId, number>();
 
   #hash(token: string): Buffer {
     return createHmac("sha256", this.#key).update(token, "utf8").digest();
@@ -37,6 +36,21 @@ export class ConnectionManager {
 
   get(socket: WebSocket): SocketConnection | undefined {
     return this.#connections.get(socket);
+  }
+
+  isBoundCurrent(socket: WebSocket, identity: SocketIdentity): boolean {
+    const connection = this.#connections.get(socket);
+    return connection?.state === "connected" && connection.roomId === identity.roomId &&
+      connection.participantId === identity.participantId && connection.generation === identity.generation &&
+      this.#bound.get(`${identity.roomId}:${identity.participantId}`) === socket;
+  }
+
+  socketsForRoom(roomId: RoomId): WebSocket[] {
+    const sockets: WebSocket[] = [];
+    for (const [key, socket] of this.#bound) {
+      if (key.startsWith(`${roomId}:`) && socket.readyState === socket.OPEN) sockets.push(socket);
+    }
+    return sockets;
   }
 
   matchesHeaderToken(socket: WebSocket, token: unknown): boolean {
@@ -56,12 +70,6 @@ export class ConnectionManager {
     connection.roomRevision = roomRevision;
     if (previous && previous !== socket) previous.close(1008, "Connection replaced");
     return true;
-  }
-
-  nextEventSequence(roomId: RoomId, floor: number): number {
-    const next = Math.max(this.#eventSequences.get(roomId) ?? 0, floor) + 1;
-    this.#eventSequences.set(roomId, next);
-    return next;
   }
 
   enqueue(socket: WebSocket, work: () => Promise<void>): void {

@@ -228,3 +228,28 @@ test("missing media adapter rejects bootstrap without consuming reservation", as
     await network.close();
   }
 });
+
+test("connected WSS command passes through dispatcher and duplicate keeps its ack", async () => {
+  const network = await fixture();
+  try {
+    const admission = await network.rooms.createRoom("Host", 2);
+    const socket = await open(network.url(admission.roomId, admission.participantId), admission.participantToken);
+    const messages = messageQueue(socket);
+    socket.send(command("room:join", admission.roomId, admission.participantId, admission.participantToken));
+    assert.equal((await messages.next()).type, "room:snapshot");
+    assert.equal((await messages.next()).type, "media:bootstrap");
+    const before = await network.rooms.getRoom(admission.roomId);
+    const heartbeat = command("room:heartbeat", admission.roomId, admission.participantId);
+    socket.send(heartbeat);
+    const first = await messages.next();
+    assert.equal(first.type, "command:ack");
+    assert.equal(first.payload.ok, true);
+    assert.equal((await network.rooms.getRoom(admission.roomId)).roomRevision, before.roomRevision + 1);
+    socket.send(heartbeat);
+    const duplicate = await messages.next();
+    assert.deepEqual(duplicate, first);
+    assert.equal((await network.rooms.getRoom(admission.roomId)).roomRevision, before.roomRevision + 1);
+  } finally {
+    await network.close();
+  }
+});

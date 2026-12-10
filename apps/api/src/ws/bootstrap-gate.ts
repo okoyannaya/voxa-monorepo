@@ -6,10 +6,12 @@ import { ApiError } from "../errors/api-error.js";
 import { serializeError } from "../errors/serialize.js";
 import type { RoomStore } from "../rooms/store.js";
 import { ConnectionManager, type SocketIdentity } from "./connection-manager.js";
+import { EventPublisher } from "./event-publisher.js";
 
 export interface BootstrapGateOptions {
   rooms: RoomStore;
   connections: ConnectionManager;
+  publisher: EventPublisher;
   getMediaBootstrap?: (identity: SocketIdentity) => Promise<MediaBootstrapPayload>;
   onCommand?: (socket: WebSocket, command: CommandEnvelope, identity: SocketIdentity) => Promise<void>;
 }
@@ -25,36 +27,38 @@ function parseMessage(data: RawData): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function send(socket: WebSocket, event: EventEnvelope): void {
-  if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(event));
-}
-
 export class BootstrapGate {
   readonly #rooms: RoomStore;
   readonly #connections: ConnectionManager;
+  readonly #publisher: EventPublisher;
   readonly #getMediaBootstrap?: BootstrapGateOptions["getMediaBootstrap"];
   readonly #onCommand?: BootstrapGateOptions["onCommand"];
 
   constructor(options: BootstrapGateOptions) {
     this.#rooms = options.rooms;
     this.#connections = options.connections;
+    this.#publisher = options.publisher;
     this.#getMediaBootstrap = options.getMediaBootstrap;
     this.#onCommand = options.onCommand;
   }
 
-  #sendError(socket: WebSocket, roomId: RoomId, error: unknown, commandId?: CommandId): void {
+  async #sendError(socket: WebSocket, roomId: RoomId, error: unknown, commandId?: CommandId): Promise<void> {
     const connection = this.#connections.get(socket);
-    send(socket, {
+    let version = { roomRevision: 0, eventSequence: 0 };
+    if (connection?.state === "connected") {
+      try { version = await this.#rooms.allocateEvent(roomId); } catch { /* Room already removed. */ }
+    }
+    const event: EventEnvelope = {
       eventId: generateEventId(),
-      eventSequence: connection?.state === "connected"
-        ? this.#connections.nextEventSequence(roomId, 0) : 0,
-      roomRevision: connection?.roomRevision ?? 0,
+      eventSequence: version.eventSequence,
+      roomRevision: version.roomRevision,
       type: "error",
       roomId,
       ...(commandId ? { commandId } : {}),
       createdAt: new Date().toISOString(),
       payload: serializeError(error),
-    });
+    };
+    this.#publisher.direct(socket, event);
   }
 
   async handle(socket: WebSocket, data: RawData): Promise<void> {
@@ -88,8 +92,9 @@ export class BootstrapGate {
         ? (payload as Record<string, unknown>).bootstrapToken : undefined;
       if (!this.#connections.matchesHeaderToken(socket, token)) throw new ApiError("INVALID_TOKEN");
       if (!this.#getMediaBootstrap) throw new ApiError("SFU_UNAVAILABLE");
+      this.#publisher.beginCutover(socket, connection.roomId);
 
-      const snapshot = await this.#rooms.completeBootstrap(
+      const completion = await this.#rooms.completeBootstrap(
         connection.roomId, connection.participantId, connection.generation,
         token, command.type as "room:join" | "room:reconnect",
       );
@@ -102,35 +107,17 @@ export class BootstrapGate {
         );
         throw error;
       }
-      if (!this.#connections.bind(socket, snapshot.roomRevision)) {
+      if (!this.#connections.bind(socket, completion.snapshot.roomRevision)) {
         await this.#rooms.markDisconnected(
           connection.roomId, connection.participantId, connection.generation,
         );
+        this.#publisher.abortCutover(socket);
         return;
       }
-      const snapshotSequence = this.#connections.nextEventSequence(connection.roomId, snapshot.lastEventSequence);
-      send(socket, {
-        eventId: generateEventId(),
-        eventSequence: snapshotSequence,
-        roomRevision: snapshot.roomRevision,
-        type: "room:snapshot",
-        roomId: connection.roomId,
-        commandId,
-        createdAt: new Date().toISOString(),
-        payload: snapshot,
-      });
-      send(socket, {
-        eventId: generateEventId(),
-        eventSequence: this.#connections.nextEventSequence(connection.roomId, snapshotSequence),
-        roomRevision: snapshot.roomRevision,
-        type: "media:bootstrap",
-        roomId: connection.roomId,
-        commandId,
-        createdAt: new Date().toISOString(),
-        payload: media,
-      });
+      await this.#publisher.completeCutover(socket, completion, media, commandId);
     } catch (error) {
-      this.#sendError(socket, connection.roomId, error, commandId);
+      this.#publisher.abortCutover(socket);
+      await this.#sendError(socket, connection.roomId, error, commandId);
     }
   }
 }

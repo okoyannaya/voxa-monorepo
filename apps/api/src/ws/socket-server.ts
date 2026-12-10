@@ -1,20 +1,21 @@
 import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Duplex } from "node:stream";
 import { isUuidV4, type ParticipantId, type RoomId } from "@voxa/contracts/ids";
-import type { CommandEnvelope } from "@voxa/contracts/commands";
 import type { MediaBootstrapPayload } from "@voxa/contracts/events";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { RoomStore } from "../rooms/store.js";
 import type { TokenStore } from "../tokens/store.js";
 import { BootstrapGate } from "./bootstrap-gate.js";
 import { ConnectionManager, type SocketIdentity } from "./connection-manager.js";
+import { EventPublisher } from "./event-publisher.js";
+import { CommandDispatcher } from "./command-dispatcher.js";
+import { SnapshotService } from "../rooms/snapshot-service.js";
 
 export interface SocketServerOptions {
   appOrigin: string;
   rooms: RoomStore;
   tokens: TokenStore;
   getMediaBootstrap?: (identity: SocketIdentity) => Promise<MediaBootstrapPayload>;
-  onCommand?: (socket: WebSocket, command: CommandEnvelope, identity: SocketIdentity) => Promise<void>;
 }
 
 function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404): void {
@@ -58,11 +59,14 @@ function validOrigin(request: IncomingMessage, appOrigin: string): boolean {
 
 export function attachSocketServer(server: HttpServer, options: SocketServerOptions): WebSocketServer {
   const connections = new ConnectionManager();
+  const publisher = new EventPublisher(connections, new SnapshotService(options.rooms));
+  const dispatcher = new CommandDispatcher(options.rooms, connections, publisher);
   const gate = new BootstrapGate({
     rooms: options.rooms,
     connections,
+    publisher,
     getMediaBootstrap: options.getMediaBootstrap,
-    onCommand: options.onCommand,
+    onCommand: (socket, command, identity) => dispatcher.handle(socket, command, identity),
   });
   const wsServer = new WebSocketServer({
     noServer: true,

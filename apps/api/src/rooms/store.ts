@@ -17,6 +17,9 @@ import type {
   ScreenShareLease,
 } from "@voxa/contracts/room";
 import type { InviteCredential, ParticipantToken, ReconnectToken } from "@voxa/contracts/tokens";
+import { generateEventId, generateMessageId, type CommandId } from "@voxa/contracts/ids";
+import type { CommandEnvelope, CommandPayloadMap } from "@voxa/contracts/commands";
+import type { EventEnvelope, EventType } from "@voxa/contracts/events";
 import { ApiError } from "../errors/api-error.js";
 import {
   createParticipant,
@@ -43,6 +46,7 @@ interface RoomAggregate {
   screenShareLease: ScreenShareLease | null;
   chatMessages: ChatMessage[];
   chatDedupe: Map<string, string>;
+  commandResults: Map<CommandId, StoredCommand>;
   reservationTimers: Map<ReservationId, Timer>;
   graceTimers: Map<ParticipantId, Timer>;
   deadlineTimer: Timer | null;
@@ -93,6 +97,24 @@ export interface RoomView {
   eventSequence: number;
   occupancy: Occupancy;
   participants: Array<Pick<ParticipantRecord, "participantId" | "displayName" | "role" | "state" | "connectionGeneration">>;
+}
+
+export interface AppliedCommand {
+  ack: EventEnvelope<"command:ack">;
+  broadcasts: EventEnvelope[];
+  duplicate: boolean;
+}
+
+interface StoredCommand {
+  participantId: ParticipantId;
+  generation: number;
+  result: Omit<AppliedCommand, "duplicate">;
+}
+
+export interface BootstrapCompletion {
+  snapshot: RoomSnapshot;
+  snapshotSequence: number;
+  mediaSequence: number;
 }
 
 function capacity(value: number): asserts value is ParticipantCapacity {
@@ -205,6 +227,7 @@ export class RoomStore {
     room.screenShareLease = null;
     room.chatMessages.length = 0;
     room.chatDedupe.clear();
+    room.commandResults.clear();
     this.#tokens.revokeRoom(room.roomId);
     room.status = "ended";
     this.#rooms.delete(room.roomId);
@@ -298,6 +321,7 @@ export class RoomStore {
         screenShareLease: null,
         chatMessages: [],
         chatDedupe: new Map(),
+        commandResults: new Map(),
         reservationTimers: new Map(),
         graceTimers: new Map(),
         deadlineTimer: null,
@@ -425,7 +449,7 @@ export class RoomStore {
     generation: number,
     participantToken: unknown,
     kind: "room:join" | "room:reconnect",
-  ): Promise<RoomSnapshot> {
+  ): Promise<BootstrapCompletion> {
     return this.#atomic(roomId, () => {
       const room = this.#activeRoom(roomId);
       this.#expireDueInLock(room);
@@ -437,7 +461,16 @@ export class RoomStore {
         candidate.expectedConnectionGeneration === generation && candidate.state === "reserved");
       if (!reservation) throw new ApiError("TOKEN_REPLAYED");
       this.#consumeInLock(room, reservation, participantId, generation, participantToken);
-      return {
+      const snapshotSequence = ++room.eventSequence;
+      const mediaSequence = ++room.eventSequence;
+      const snapshot = this.#snapshotInLock(room);
+      snapshot.lastEventSequence = snapshotSequence;
+      return { snapshot, snapshotSequence, mediaSequence };
+    });
+  }
+
+  #snapshotInLock(room: RoomAggregate): RoomSnapshot {
+    return {
         schemaVersion: 1,
         roomRevision: room.roomRevision,
         lastEventSequence: room.eventSequence,
@@ -460,6 +493,152 @@ export class RoomStore {
           participant.publishedTracks.map((track) => ({ ...track }))),
         chat: { messages: room.chatMessages.map((message) => ({ ...message })), truncated: false },
       };
+  }
+
+  async readSnapshot(roomId: RoomId): Promise<RoomSnapshot> {
+    return this.#atomic(roomId, () => {
+      const room = this.#activeRoom(roomId);
+      this.#expireDueInLock(room);
+      this.#activeRoom(roomId);
+      return this.#snapshotInLock(room);
+    });
+  }
+
+  async allocateEvent(roomId: RoomId): Promise<{ roomRevision: number; eventSequence: number }> {
+    return this.#atomic(roomId, () => {
+      const room = this.#activeRoom(roomId);
+      return { roomRevision: room.roomRevision, eventSequence: ++room.eventSequence };
+    });
+  }
+
+  #commandEvent(
+    room: RoomAggregate, type: EventType, payload: EventEnvelope["payload"], commandId: CommandId,
+  ): EventEnvelope {
+    return {
+      eventId: generateEventId(),
+      eventSequence: ++room.eventSequence,
+      roomRevision: room.roomRevision,
+      type,
+      roomId: room.roomId,
+      commandId,
+      createdAt: new Date(this.#now()).toISOString(),
+      payload,
+    };
+  }
+
+  async applyCommand(command: CommandEnvelope, generation: number): Promise<AppliedCommand> {
+    return this.#atomic(command.roomId, () => {
+      const room = this.#activeRoom(command.roomId);
+      this.#expireDueInLock(room);
+      this.#activeRoom(command.roomId);
+      const prior = room.commandResults.get(command.commandId);
+      if (prior) {
+        if (prior.participantId !== command.participantId || prior.generation !== generation) {
+          throw new ApiError("INVALID_TOKEN");
+        }
+        return { ...prior.result, duplicate: true };
+      }
+      if (command.type === "chat:send" && command.clientMessageId) {
+        const priorId = room.chatDedupe.get(`${command.participantId}:${command.clientMessageId}`);
+        if (priorId) {
+          const priorChat = room.commandResults.get(priorId as CommandId);
+          if (priorChat) return { ...priorChat.result, duplicate: true };
+        }
+      }
+      const participant = room.participants.get(command.participantId);
+      if (!participant || participant.state !== "connected" ||
+          participant.connectionGeneration !== generation) throw new ApiError("INVALID_TOKEN");
+      if (command.expectedRoomRevision !== undefined && command.expectedRoomRevision !== room.roomRevision) {
+        throw new ApiError("REVISION_CONFLICT");
+      }
+
+      const events: Array<{ type: EventType; payload: EventEnvelope["payload"] }> = [];
+      let result: unknown;
+      switch (command.type) {
+        case "room:heartbeat":
+          participant.lastHeartbeatAt = new Date(this.#now()).toISOString();
+          this.#touch(room);
+          break;
+        case "reaction:send": {
+          const reaction = (command.payload as CommandPayloadMap["reaction:send"]).reaction;
+          if (!["like", "dislike", "heart", "eyes"].includes(reaction)) throw new ApiError("INVALID_REQUEST");
+          this.#touch(room);
+          events.push({ type: "reaction:received", payload: { participantId: participant.participantId, reaction } });
+          break;
+        }
+        case "chat:send": {
+          const text = (command.payload as CommandPayloadMap["chat:send"]).text.trim();
+          if (!command.clientMessageId || !text || Array.from(text).length > 1000) {
+            throw new ApiError("INVALID_REQUEST");
+          }
+          this.#touch(room);
+          const message = {
+            messageId: generateMessageId(),
+            clientMessageId: command.clientMessageId,
+            participantId: participant.participantId,
+            displayNameSnapshot: participant.displayName,
+            text,
+            createdAt: new Date(this.#now()).toISOString(),
+            roomRevision: room.roomRevision,
+          };
+          room.chatMessages.push(message);
+          while (room.chatMessages.length > 100 ||
+              Buffer.byteLength(JSON.stringify(room.chatMessages), "utf8") > 256 * 1024) {
+            room.chatMessages.shift();
+          }
+          result = { messageId: message.messageId };
+          events.push({ type: "chat:message", payload: message });
+          break;
+        }
+        case "host:transfer-request": {
+          if (room.hostParticipantId !== participant.participantId) throw new ApiError("NOT_HOST");
+          const target = room.participants.get(
+            (command.payload as CommandPayloadMap["host:transfer-request"]).targetParticipantId,
+          );
+          if (!target || target.state !== "connected") throw new ApiError("TARGET_NOT_CONNECTED");
+          participant.role = "participant";
+          target.role = "host";
+          room.hostParticipantId = target.participantId;
+          this.#touch(room);
+          events.push({ type: "host:changed", payload: { hostParticipantId: target.participantId } });
+          break;
+        }
+        case "room:leave": {
+          const previousHost = room.hostParticipantId;
+          this.#removeParticipant(room, participant.participantId);
+          events.push({ type: "participant:left", payload: { participantId: participant.participantId, state: "left" } });
+          if (this.#rooms.has(room.roomId) && room.hostParticipantId !== previousHost) {
+            events.push({ type: "host:changed", payload: { hostParticipantId: room.hostParticipantId } });
+          }
+          if (!this.#rooms.has(room.roomId)) {
+            events.push({ type: "room:ended", payload: { reason: "last_participant_left" } });
+          }
+          break;
+        }
+        case "room:end-request":
+          if (room.hostParticipantId !== participant.participantId) throw new ApiError("NOT_HOST");
+          this.#touch(room);
+          this.#closeInLock(room, "host_end");
+          events.push({ type: "room:ended", payload: { reason: "host_end" } });
+          break;
+        default:
+          throw new ApiError("INVALID_REQUEST");
+      }
+
+      const ack = this.#commandEvent(
+        room, "command:ack", { ok: true, ...(result === undefined ? {} : { result }) }, command.commandId,
+      ) as EventEnvelope<"command:ack">;
+      const broadcasts = events.map((event) => this.#commandEvent(room, event.type, event.payload, command.commandId));
+      const stored: StoredCommand = {
+        participantId: command.participantId,
+        generation,
+        result: { ack, broadcasts },
+      };
+      room.commandResults.set(command.commandId, stored);
+      if (command.type === "chat:send" && command.clientMessageId) {
+        room.chatDedupe.set(`${command.participantId}:${command.clientMessageId}`, command.commandId);
+      }
+      return { ...stored.result, duplicate: false };
     });
   }
 
