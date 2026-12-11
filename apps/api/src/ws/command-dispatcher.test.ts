@@ -23,9 +23,9 @@ class FakeSocket extends EventEmitter {
   asWebSocket(): WebSocket { return this as unknown as WebSocket; }
 }
 
-function fixture() {
-  const tokens = new TokenStore();
-  const rooms = new RoomStore({ tokens, maxActiveRooms: 10 });
+function fixture(now: () => number = Date.now) {
+  const tokens = new TokenStore({ now });
+  const rooms = new RoomStore({ tokens, now, maxActiveRooms: 10 });
   const connections = new ConnectionManager();
   const publisher = new EventPublisher(connections, new SnapshotService(rooms));
   const dispatcher = new CommandDispatcher(rooms, connections, publisher);
@@ -263,6 +263,38 @@ test("host transfer rate limit returns a nested WSS error", async () => {
   assert.equal(error.code, "RATE_LIMITED");
   assert.ok(error.retryAfterMs > 0 && error.retryAfterMs <= 60_000);
   assert.equal((await f.rooms.getRoom(room.roomId)).hostParticipantId, host.identity.participantId);
+});
+
+test("rate-limited WSS command can retry with the same commandId after refill", async () => {
+  let now = Date.parse("2026-01-01T00:00:00.000Z");
+  const f = fixture(() => now);
+  const room = await f.rooms.createRoom("Host", 2);
+  try {
+    const host = await f.connect(room);
+    const guestAdmission = await f.rooms.joinRoom(room.roomId, "Guest", room.inviteCredential);
+    const guest = await f.connect(guestAdmission);
+    for (let i = 0; i < 10; i++) {
+      await f.dispatcher.handle(host.ws, {
+        commandId: generateCommandId(), type: "chat:send", roomId: room.roomId,
+        participantId: host.identity.participantId, clientMessageId: String(i),
+        payload: { text: "message" },
+      }, host.identity);
+    }
+    const retry: CommandEnvelope<"chat:send"> = {
+      commandId: generateCommandId(), type: "chat:send", roomId: room.roomId,
+      participantId: host.identity.participantId, clientMessageId: "retry",
+      payload: { text: "after refill" },
+    };
+    await f.dispatcher.handle(host.ws, retry, host.identity);
+    assert.equal((host.socket.sent.at(-1)?.payload as any).error.code, "RATE_LIMITED");
+    now += 2_000;
+    await f.dispatcher.handle(host.ws, retry, host.identity);
+    assert.equal((await f.rooms.readSnapshot(room.roomId)).chat.messages.length, 11);
+    assert.ok(guest.socket.sent.some((event) => event.type === "chat:message" &&
+      (event.payload as any).text === "after refill"));
+  } finally {
+    await f.rooms.closeRoom(room.roomId, "host_end");
+  }
 });
 
 test("screen claim is private until provider ack and stale release cannot clear a newer claim", async () => {

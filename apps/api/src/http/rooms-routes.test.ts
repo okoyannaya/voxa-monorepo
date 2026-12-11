@@ -91,6 +91,25 @@ test("shared HTTP error serializer maps permission, reconnect and rate-limit fai
   }
 });
 
+test("create route applies source-IP limit and returns nested retryAfterMs", async () => {
+  const { app } = fixture();
+  try {
+    for (let i = 0; i < 5; i++) {
+      const response = await app.inject({ method: "POST", url: "/api/rooms",
+        payload: { displayName: "Host", maxParticipants: 2 } });
+      assert.equal(response.statusCode, 201);
+    }
+    const limited = await app.inject({ method: "POST", url: "/api/rooms",
+      payload: { displayName: "Host", maxParticipants: 2 } });
+    assert.equal(limited.statusCode, 429);
+    assert.equal(limited.json().error.code, "RATE_LIMITED");
+    assert.equal(limited.json().error.retryAfterMs, 120_000);
+    assert.doesNotMatch(limited.body, /inviteCredential|participantToken|reconnectToken/);
+  } finally {
+    await app.close();
+  }
+});
+
 test("join returns bootstrap data, rejects full and invalid requests, and exposes no mutation routes", async () => {
   const { app } = fixture();
   try {

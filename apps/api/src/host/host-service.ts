@@ -3,9 +3,7 @@ import type { RoomStatus } from "@voxa/contracts/room";
 import { ApiError } from "../errors/api-error.js";
 import type { ParticipantRecord } from "../participants/state.js";
 import { electConnectedHost } from "./host-election.js";
-
-const TRANSFER_LIMIT = 3;
-const TRANSFER_WINDOW_MS = 60_000;
+import { TokenBucketRateLimiter } from "../rate-limit/token-bucket.js";
 
 /** Mutated only while RoomStore holds its per-room atomic boundary. */
 export interface HostRoom {
@@ -18,22 +16,7 @@ export interface HostRoom {
 }
 
 export class HostService {
-  readonly #attempts = new Map<RoomId, Map<ParticipantId, number[]>>();
-
-  constructor(private readonly now: () => number = Date.now) {}
-
-  #consumeAttempt(roomId: RoomId, participantId: ParticipantId): void {
-    const now = this.now();
-    const members = this.#attempts.get(roomId) ?? new Map<ParticipantId, number[]>();
-    const recent = (members.get(participantId) ?? [])
-      .filter((timestamp) => now - timestamp < TRANSFER_WINDOW_MS);
-    if (recent.length >= TRANSFER_LIMIT) {
-      throw new ApiError("RATE_LIMITED", Math.max(1, recent[0]! + TRANSFER_WINDOW_MS - now));
-    }
-    recent.push(now);
-    members.set(participantId, recent);
-    this.#attempts.set(roomId, members);
-  }
+  constructor(private readonly limiter: TokenBucketRateLimiter) {}
 
   transfer(
     room: HostRoom, sourceId: ParticipantId, targetId: ParticipantId,
@@ -46,7 +29,7 @@ export class HostService {
     if (expectedRoomRevision !== undefined && expectedRoomRevision !== room.roomRevision) {
       throw new ApiError("REVISION_CONFLICT");
     }
-    this.#consumeAttempt(room.roomId, sourceId);
+    this.limiter.consume("hostTransfer", { roomId: room.roomId, participantId: sourceId });
     if (sourceId === targetId) throw new ApiError("INVALID_REQUEST");
     const target = room.participants.get(targetId);
     if (!target || target.state !== "connected") throw new ApiError("TARGET_NOT_CONNECTED");
@@ -66,9 +49,5 @@ export class HostService {
     room.hostParticipantId = next.participantId;
     room.needsHostElection = false;
     return next.participantId;
-  }
-
-  forgetRoom(roomId: RoomId): void {
-    this.#attempts.delete(roomId);
   }
 }

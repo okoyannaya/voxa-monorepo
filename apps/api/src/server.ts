@@ -29,6 +29,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     tokens,
     maxActiveRooms: config.maxActiveRooms,
     maxRoomDurationMs: config.maxRoomDurationMs,
+    rateLimitConfig: config.rateLimitConfig,
   });
   const app = buildApp(config, { getHealthCounters: options.getHealthCounters, roomStore: rooms });
   const wsServer = attachSocketServer(app.server, {

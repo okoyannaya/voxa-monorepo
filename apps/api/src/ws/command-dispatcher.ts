@@ -147,10 +147,13 @@ export class CommandDispatcher {
           createdAt: new Date().toISOString(),
           payload: { ok: false, ...serializeError(error) },
         };
-        this.#failureAcks.set(failureKey, ack);
-        if (this.#failureAcks.size > 4096) {
-          const oldest = this.#failureAcks.keys().next().value;
-          if (oldest) this.#failureAcks.delete(oldest);
+        // A rate-limited command may be retried after retryAfterMs with the same commandId.
+        if (!(error instanceof ApiError && error.code === "RATE_LIMITED")) {
+          this.#failureAcks.set(failureKey, ack);
+          if (this.#failureAcks.size > 4096) {
+            const oldest = this.#failureAcks.keys().next().value;
+            if (oldest) this.#failureAcks.delete(oldest);
+          }
         }
         await this.publisher.ack(socket, ack, true);
       }

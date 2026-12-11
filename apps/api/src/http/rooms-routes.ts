@@ -35,7 +35,7 @@ export function registerRoomsRoutes(app: FastifyInstance, options: RoomsRouteOpt
     if (request.body.maxParticipants > options.maxRoomParticipants) throw new ApiError("INVALID_REQUEST");
     reply.header("Cache-Control", "no-store");
     const admission = await options.rooms.createRoom(
-      request.body.displayName, request.body.maxParticipants,
+      request.body.displayName, request.body.maxParticipants, request.ip,
     );
     const joinUrl = new URL(`/room/${admission.roomId}`, options.publicAppUrl);
     joinUrl.searchParams.set("invite", admission.inviteCredential);
@@ -60,6 +60,7 @@ export function registerRoomsRoutes(app: FastifyInstance, options: RoomsRouteOpt
     reply.header("Cache-Control", "no-store");
     const admission = await options.rooms.joinRoom(
       request.params.roomId as RoomId, request.body.displayName, request.body.inviteCredential,
+      request.ip,
     );
     return {
       participantId: admission.participantId,

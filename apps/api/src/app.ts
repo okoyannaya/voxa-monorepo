@@ -31,6 +31,7 @@ export function buildApp(config: ApiConfig, options: AppOptions = {}): FastifyIn
   const rooms = options.roomStore ?? new RoomStore({
     maxActiveRooms: config.maxActiveRooms,
     maxRoomDurationMs: config.maxRoomDurationMs,
+    rateLimitConfig: config.rateLimitConfig,
   });
 
   app.setErrorHandler((error, _request, reply) => {

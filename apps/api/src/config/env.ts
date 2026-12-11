@@ -4,10 +4,10 @@ import {
   type LogLevel,
   type NodeEnvironment,
   type RateLimitConfig,
-  type RateLimitRule,
   type SafeConfigSummary,
   type TurnProvider,
 } from "./types.js";
+import { validateRateLimitConfig } from "../rate-limit/token-bucket.js";
 
 const FIXED_SECONDS = {
   roomTokenTtl: 300,
@@ -19,16 +19,6 @@ const FIXED_MILLISECONDS = {
   reconnectGracePeriod: 60000,
   bootstrapReservationTtl: 30000,
 } as const;
-
-const REQUIRED_RATE_LIMIT_DIMENSIONS = [
-  "create",
-  "join",
-  "chat",
-  "reaction",
-  "screenClaim",
-  "reconnect",
-  "hostTransfer",
-] as const;
 
 export class ConfigurationError extends Error {
   public readonly name = "ConfigurationError";
@@ -180,35 +170,11 @@ function rateLimitConfig(env: NodeJS.ProcessEnv): RateLimitConfig {
     fail("RATE_LIMIT_CONFIG", "expected valid JSON");
   }
 
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    fail("RATE_LIMIT_CONFIG", "expected an object of token-bucket dimensions");
+  try {
+    return validateRateLimitConfig(parsed);
+  } catch (error) {
+    fail("RATE_LIMIT_CONFIG", error instanceof Error ? error.message : "invalid value");
   }
-
-  const config = parsed as Record<string, unknown>;
-  for (const dimension of REQUIRED_RATE_LIMIT_DIMENSIONS) {
-    const rule = config[dimension];
-    if (rule === null || typeof rule !== "object" || Array.isArray(rule)) {
-      fail("RATE_LIMIT_CONFIG", `${dimension} must be an object`);
-    }
-    const candidate = rule as Record<string, unknown>;
-    const capacity = candidate.capacity;
-    const refillPerSecond = candidate.refillPerSecond;
-    const key = candidate.key;
-    if (
-      typeof capacity !== "number" ||
-      !Number.isSafeInteger(capacity) ||
-      capacity <= 0 ||
-      typeof refillPerSecond !== "number" ||
-      !Number.isFinite(refillPerSecond) ||
-      refillPerSecond <= 0 ||
-      typeof key !== "string" ||
-      key.trim() === ""
-    ) {
-      fail("RATE_LIMIT_CONFIG", `${dimension} has invalid capacity, refillPerSecond or key`);
-    }
-  }
-
-  return config as RateLimitConfig;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {

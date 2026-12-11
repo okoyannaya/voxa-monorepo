@@ -9,7 +9,6 @@ import type {
   ParticipantCapacity,
   ParticipantRole,
   ProvisionalReservation,
-  ChatMessage,
   RoomCloseReason,
   RoomStatus,
   RoomSnapshot,
@@ -19,10 +18,14 @@ import type {
   TrackState,
 } from "@voxa/contracts/room";
 import type { InviteCredential, ParticipantToken, ReconnectToken } from "@voxa/contracts/tokens";
-import { generateEventId, generateMessageId, type CommandId } from "@voxa/contracts/ids";
+import { generateEventId, type CommandId } from "@voxa/contracts/ids";
 import type { CommandEnvelope, CommandPayloadMap } from "@voxa/contracts/commands";
 import type { EventEnvelope, EventType } from "@voxa/contracts/events";
 import { ApiError } from "../errors/api-error.js";
+import { ChatService, type ChatState } from "../chat/chat-service.js";
+import { reactionPayload } from "../reactions/reaction-service.js";
+import { TokenBucketRateLimiter } from "../rate-limit/token-bucket.js";
+import type { RateLimitConfig } from "../config/types.js";
 import { HostService } from "../host/host-service.js";
 import { LeaseService, type LeaseFence } from "../screen-share/lease-service.js";
 import {
@@ -54,8 +57,7 @@ interface RoomAggregate {
   screenShareLease: ScreenShareLease | null;
   screenShareGeneration: number;
   screenShareTimer: Timer | null;
-  chatMessages: ChatMessage[];
-  chatDedupe: Map<string, string>;
+  chat: ChatState;
   commandResults: Map<CommandId, StoredCommand>;
   reservationTimers: Map<ReservationId, Timer>;
   graceTimers: Map<ParticipantId, Timer>;
@@ -73,6 +75,8 @@ export interface RoomStoreOptions {
   now?: () => number;
   maxActiveRooms?: number;
   maxRoomDurationMs?: number;
+  rateLimitConfig?: RateLimitConfig;
+  rateLimiter?: TokenBucketRateLimiter;
 }
 
 export interface RoomCloseNotice {
@@ -162,6 +166,8 @@ export class RoomStore {
   readonly #maxRoomDurationMs: number;
   readonly #hostService: HostService;
   readonly #leaseService: LeaseService;
+  readonly #chatService: ChatService;
+  readonly #rateLimiter: TokenBucketRateLimiter;
   readonly #gracePeriodMs = RECONNECT_GRACE_PERIOD_MS;
 
   constructor(options: RoomStoreOptions = {}) {
@@ -170,8 +176,10 @@ export class RoomStore {
     this.#reservations = options.reservations ?? new ReservationService({ now: this.#now });
     this.#maxActiveRooms = options.maxActiveRooms ?? 2;
     this.#maxRoomDurationMs = options.maxRoomDurationMs ?? 7_200_000;
-    this.#hostService = new HostService(this.#now);
+    this.#rateLimiter = options.rateLimiter ?? new TokenBucketRateLimiter(options.rateLimitConfig, this.#now);
+    this.#hostService = new HostService(this.#rateLimiter);
     this.#leaseService = new LeaseService(this.#now);
+    this.#chatService = new ChatService(this.#now);
     positiveInteger(this.#maxActiveRooms, "maxActiveRooms");
     positiveInteger(this.#maxRoomDurationMs, "maxRoomDurationMs");
   }
@@ -322,10 +330,9 @@ export class RoomStore {
     room.participants.clear();
     room.expiredParticipants.clear();
     room.screenShareLease = null;
-    room.chatMessages.length = 0;
-    room.chatDedupe.clear();
+    this.#chatService.clear(room.chat);
     room.commandResults.clear();
-    this.#hostService.forgetRoom(room.roomId);
+    this.#rateLimiter.forgetRoom(room.roomId);
     this.#tokens.revokeRoom(room.roomId);
     room.status = "ended";
     this.#rooms.delete(room.roomId);
@@ -437,9 +444,14 @@ export class RoomStore {
     }
   }
 
-  async createRoom(displayName: unknown, maxParticipants: number): Promise<CreatedRoom> {
+  async createRoom(displayName: unknown, maxParticipants: number, sourceIp = "unknown"): Promise<CreatedRoom> {
     const roomId = generateRoomId();
-    return this.#atomic(roomId, () => this.#createRoomInLock(roomId, displayName, maxParticipants));
+    return this.#atomic(roomId, () => {
+      const name = normalizeDisplayName(displayName);
+      capacity(maxParticipants);
+      this.#rateLimiter.consume("create", { sourceIp });
+      return this.#createRoomInLock(roomId, name, maxParticipants);
+    });
   }
 
   #createRoomInLock(roomId: RoomId, displayName: unknown, maxParticipants: number): CreatedRoom {
@@ -468,8 +480,7 @@ export class RoomStore {
         screenShareLease: null,
         screenShareGeneration: 0,
         screenShareTimer: null,
-        chatMessages: [],
-        chatDedupe: new Map(),
+        chat: this.#chatService.createState(),
         commandResults: new Map(),
         reservationTimers: new Map(),
         graceTimers: new Map(),
@@ -497,13 +508,16 @@ export class RoomStore {
     }
   }
 
-  async joinRoom(roomId: RoomId, displayName: unknown, inviteCredential: unknown): Promise<AdmissionResult> {
+  async joinRoom(roomId: RoomId, displayName: unknown, inviteCredential: unknown,
+                 sourceIp = "unknown"): Promise<AdmissionResult> {
     return this.#atomic(roomId, () => {
       const room = this.#activeRoom(roomId);
       this.#expireDueInLock(room);
       this.#activeRoom(roomId);
       const name = normalizeDisplayName(displayName);
       this.#tokens.verifyInvite(roomId, inviteCredential);
+      this.#rateLimiter.consume("join", { roomId, sourceIp,
+        inviteCredential: inviteCredential as string });
       if (occupancy(room.participants.values()).occupied >= room.maxParticipants) {
         throw new ApiError("ROOM_FULL");
       }
@@ -542,6 +556,7 @@ export class RoomStore {
       if (Array.from(room.reservations.values()).some((item) => item.participantId === participantId)) {
         throw new ApiError("ALREADY_BOOTSTRAPPED");
       }
+      this.#rateLimiter.consume("reconnect", { roomId, participantId });
       const session = this.#tokens.reconnect(roomId, participantId, reconnectToken);
       participant.connectionGeneration = session.connectionGeneration;
       const reservation = this.#reservations.create(
@@ -647,7 +662,7 @@ export class RoomStore {
         })),
         publications: Array.from(room.participants.values()).flatMap((participant) =>
           participant.publishedTracks.map((track) => ({ ...track }))),
-        chat: { messages: room.chatMessages.map((message) => ({ ...message })), truncated: false },
+        chat: this.#chatService.snapshot(room.chat),
       };
   }
 
@@ -694,16 +709,16 @@ export class RoomStore {
         }
         return { ...prior.result, duplicate: true };
       }
+      const participant = room.participants.get(command.participantId);
+      if (!participant || participant.state !== "connected" ||
+          participant.connectionGeneration !== generation) throw new ApiError("INVALID_TOKEN");
       if (command.type === "chat:send" && command.clientMessageId) {
-        const priorId = room.chatDedupe.get(`${command.participantId}:${command.clientMessageId}`);
+        const priorId = this.#chatService.prior(room.chat, command.participantId, command.clientMessageId);
         if (priorId) {
           const priorChat = room.commandResults.get(priorId as CommandId);
           if (priorChat) return { ...priorChat.result, duplicate: true };
         }
       }
-      const participant = room.participants.get(command.participantId);
-      if (!participant || participant.state !== "connected" ||
-          participant.connectionGeneration !== generation) throw new ApiError("INVALID_TOKEN");
       if (command.expectedRoomRevision !== undefined && command.expectedRoomRevision !== room.roomRevision) {
         throw new ApiError("REVISION_CONFLICT");
       }
@@ -717,37 +732,34 @@ export class RoomStore {
           break;
         case "reaction:send": {
           const reaction = (command.payload as CommandPayloadMap["reaction:send"]).reaction;
-          if (!["like", "dislike", "heart", "eyes"].includes(reaction)) throw new ApiError("INVALID_REQUEST");
+          const payload = reactionPayload(participant.participantId, reaction);
+          this.#rateLimiter.consume("reaction", { roomId: room.roomId,
+            participantId: participant.participantId });
           this.#touch(room);
-          events.push({ type: "reaction:received", payload: { participantId: participant.participantId, reaction } });
+          events.push({ type: "reaction:received", payload });
           break;
         }
         case "chat:send": {
-          const text = (command.payload as CommandPayloadMap["chat:send"]).text.trim();
-          if (!command.clientMessageId || !text || Array.from(text).length > 1000) {
-            throw new ApiError("INVALID_REQUEST");
-          }
+          const text = this.#chatService.validateText((command.payload as CommandPayloadMap["chat:send"]).text);
+          if (!command.clientMessageId) throw new ApiError("INVALID_REQUEST");
+          this.#rateLimiter.consume("chat", { roomId: room.roomId,
+            participantId: participant.participantId });
           this.#touch(room);
-          const message = {
-            messageId: generateMessageId(),
+          const message = this.#chatService.append(room.chat, {
             clientMessageId: command.clientMessageId,
             participantId: participant.participantId,
             displayNameSnapshot: participant.displayName,
             text,
-            createdAt: new Date(this.#now()).toISOString(),
             roomRevision: room.roomRevision,
-          };
-          room.chatMessages.push(message);
-          while (room.chatMessages.length > 100 ||
-              Buffer.byteLength(JSON.stringify(room.chatMessages), "utf8") > 256 * 1024) {
-            room.chatMessages.shift();
-          }
+          });
           result = { messageId: message.messageId };
           events.push({ type: "chat:message", payload: message });
           break;
         }
         case "screen-share:claim": {
           const requested = (command.payload as CommandPayloadMap["screen-share:claim"]).trackNames;
+          this.#rateLimiter.consume("screenClaim", { roomId: room.roomId,
+            participantId: participant.participantId });
           const lease = this.#leaseService.claim(
             room, participant.participantId, generation, requested,
           );
@@ -812,7 +824,8 @@ export class RoomStore {
       };
       room.commandResults.set(command.commandId, stored);
       if (command.type === "chat:send" && command.clientMessageId) {
-        room.chatDedupe.set(`${command.participantId}:${command.clientMessageId}`, command.commandId);
+        this.#chatService.remember(room.chat, command.participantId,
+          command.clientMessageId, command.commandId);
       }
       return { ...stored.result, duplicate: false };
     });

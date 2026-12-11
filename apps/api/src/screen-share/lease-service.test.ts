@@ -138,14 +138,15 @@ test("publication deadline is inclusive and timeout frees the lease without real
 });
 
 test("picker cancel, denial, publish failure, track end and explicit stop release matching claims", async () => {
-  const { rooms } = fixture();
+  const { rooms, advance } = fixture();
   const host = await rooms.createRoom("Host", 2);
   try {
     await connect(rooms, host);
     const reasons: LeaseCleanupReason[] = [
       "picker_cancel", "permission_denied", "publish_failure", "track_ended", "explicit_stop",
     ];
-    for (const reason of reasons) {
+    for (const [index, reason] of reasons.entries()) {
+      if (index >= 3) advance(20_000);
       const lease = await reserved(rooms, host.roomId, host.participantId);
       if (reason === "track_ended" || reason === "explicit_stop") {
         assert.equal(await rooms.acknowledgeScreenPublication(host.roomId, host.participantId,

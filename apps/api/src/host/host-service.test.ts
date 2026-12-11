@@ -79,7 +79,7 @@ test("manual transfer checks host, target and revision inside the command bounda
   }
 });
 
-test("transfer attempts are limited to three per 60 seconds for the current host", async () => {
+test("transfer token bucket has burst three and refills one token after 20 seconds", async () => {
   const { rooms, advance } = fixture();
   const host = await rooms.createRoom("Host", 2);
   try {
@@ -92,9 +92,9 @@ test("transfer attempts are limited to three per 60 seconds for the current host
     }
     const limited = await rejectsCode(() => rooms.applyCommand(transfer(host, guest.participantId), 0),
       "RATE_LIMITED");
-    assert.equal(limited.retryAfterMs, 60_000);
+    assert.equal(limited.retryAfterMs, 20_000);
     assert.equal((await rooms.getRoom(host.roomId)).hostParticipantId, host.participantId);
-    advance(60_000);
+    advance(20_000);
     await rooms.applyCommand(transfer(host, guest.participantId), 0);
     assert.equal((await rooms.getRoom(host.roomId)).hostParticipantId, guest.participantId);
   } finally {
